@@ -1,0 +1,210 @@
+/*
+ * Copyright 2026 Julien Bombled
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+"use strict";
+
+const assert = require("assert");
+const fs = require("fs");
+const path = require("path");
+const vm = require("vm");
+const { loadApp, ROOT } = require("./helpers/load-app");
+
+const app = loadApp();
+const run = (code) => vm.runInContext(code, app);
+const state = run("state");
+const plain = (value) => JSON.parse(JSON.stringify(value));
+const missing = () => Array.from(run("MISSING_MESSAGES"));
+
+// Texts live in the locale files.
+for (const file of ["src/core/coach.js", "src/core/engine.js"]) {
+  const source = fs.readFileSync(path.join(ROOT, file), "utf8");
+  assert(!/[\u00c0-\u017f]/.test(source), `${file} should hold no user-facing French text`);
+  assert(!/\.team\b|calledPlayer/.test(source), `${file} should only know the public camps`);
+}
+
+function dealWithHand(ids, playerCount = 4) {
+  const game = app.createNewGame("test", playerCount);
+  game.phase = "bidding";
+  game.players[0].hand = ids.map(app.cardById);
+  return game;
+}
+
+const suitRun = (suit, ranks) => ranks.map((rank) => `${suit}-${rank}`);
+const trumpRun = (from, to) => Array.from({ length: from - to + 1 }, (_, index) => `trump-${from - index}`);
+
+const weakHand = [
+  "trump-2",
+  "trump-4",
+  ...suitRun("hearts", ["1", "2", "3"]),
+  ...suitRun("spades", ["1", "2", "3"]),
+  ...suitRun("diamonds", ["1", "2", "3"]),
+  ...suitRun("clubs", ["1", "2", "3", "4", "5", "6", "7"]),
+];
+const strongHand = [
+  "trump-1",
+  "excuse",
+  ...trumpRun(21, 14),
+  "hearts-R",
+  "spades-R",
+  "diamonds-R",
+  "clubs-R",
+  "hearts-D",
+  "spades-D",
+  "diamonds-9",
+  "clubs-8",
+];
+const hugeHand = [...trumpRun(21, 8), "trump-1", "excuse", "hearts-R", "spades-R"];
+
+// ---- bidding advice ----
+const weak = app.biddingAdvice(dealWithHand(weakHand), 0);
+assert.strictEqual(weak.desired, "pass");
+assert.strictEqual(weak.recommended, "pass");
+
+const strong = app.biddingAdvice(dealWithHand(strongHand), 0);
+assert(["garde", "gardeSans", "gardeContre"].includes(strong.desired), `strong hand advised ${strong.desired}`);
+assert.deepStrictEqual(Object.keys(strong.estimates), ["petite", "garde", "gardeSans", "gardeContre"]);
+for (const estimate of Object.values(strong.estimates)) {
+  assert(estimate.success >= 0 && estimate.success <= 1 && Number.isFinite(estimate.value));
+}
+assert(strong.reasons.length >= 3 && strong.reasons[0].includes("sur 100"));
+assert.strictEqual(strong.stats.bouts, 3);
+
+assert.strictEqual(app.biddingAdvice(dealWithHand(hugeHand), 0).desired, "gardeContre");
+
+const memoGame = dealWithHand(strongHand);
+assert.strictEqual(app.biddingAdvice(memoGame, 0), app.biddingAdvice(memoGame, 0), "advice should be memoised");
+memoGame.bidding.highestContractId = "gardeContre";
+assert.strictEqual(app.biddingAdvice(memoGame, 0).recommended, "pass", "nothing is above a Garde contre");
+
+assert.strictEqual(app.chooseOpponentBid(dealWithHand(weakHand), 0), "pass");
+assert.notStrictEqual(app.chooseOpponentBid(dealWithHand(hugeHand), 0), "pass");
+
+// ---- calling a partner ----
+function callDeal(ids) {
+  const game = app.createNewGame("test", 5);
+  game.players[0].hand = ids.map(app.cardById);
+  game.taker = 0;
+  return game;
+}
+
+const callHand = [
+  ...suitRun("hearts", ["D", "9", "8", "7"]),
+  ...suitRun("spades", ["R", "2"]),
+  ...suitRun("clubs", ["3"]),
+  ...trumpRun(15, 8),
+];
+const call = app.suggestedCall(callDeal(callHand));
+assert.strictEqual(call.cardId, "hearts-R", "call the king of the suit where the queen and length are held");
+assert.strictEqual(app.chooseOpponentCall(callDeal(callHand), 0), "hearts-R");
+assert(call.reasons.length >= 2 && call.reasons.every((reason) => typeof reason === "string" && reason.length > 0));
+for (let deal = 0; deal < 100; deal += 1) {
+  const game = app.createNewGame("test", 5);
+  const chosen = app.chooseOpponentCall(game, 1);
+  assert(app.callableCards(game, 1).includes(chosen));
+  assert(!game.players[1].hand.some((card) => card.id === chosen), "one's own king is only a last resort");
+}
+
+// ---- discard ----
+for (const playerCount of [3, 4, 5]) {
+  const game = app.createNewGame("test", playerCount);
+  const hand = [...game.players[0].hand, ...game.dog];
+  const discard = app.chooseDiscardCards(hand, game.dog.length, { game, seat: 0 });
+  assert(app.isDiscardAllowed(hand, discard.map((card) => card.id), game.dog.length));
+}
+
+// ---- analyses and reasons ----
+function startedDeal(playerCount) {
+  let game;
+  do {
+    game = app.createNewGame("test", playerCount);
+  } while (game.phase !== "bidding");
+  game.simulation = true;
+  while (game.phase === "bidding") {
+    app.applyBid(game, game.bidding.currentPlayer === 0 ? "garde" : "pass");
+  }
+  return game;
+}
+
+// Signed figures quoted by a simulation sentence, in reading order.
+function quotedFigures(sentence) {
+  if (sentence.includes("En moyenne")) {
+    return Array.from(sentence.matchAll(/(\d+) points? (d'avance|de retard)|juste à l'objectif/g), (match) =>
+      match[1] ? Number(match[1]) * (match[2] === "d'avance" ? 1 : -1) : 0
+    );
+  }
+  return Array.from(sentence.matchAll(/(\d+) fois/g), (match) => Number(match[1]));
+}
+
+let quoted = 0;
+for (let deal = 0; deal < 36; deal += 1) {
+  const game = startedDeal([3, 4, 5][deal % 3]);
+  const stop = deal % 9;
+  while (game.trickNumber <= stop || game.trickComplete) {
+    if (game.trickComplete) {
+      app.resolveTrick(game);
+      continue;
+    }
+    const seat = game.currentPlayer;
+    assert(app.playCard(game, seat, app.chooseOpponentCard(game, seat, { samples: 0 }).id));
+  }
+  const analyses = app.bestAnalysis(game, game.currentPlayer, 1, { worlds: 60, maxMs: 1e9, seed: deal + 1 });
+  const best = analyses[0];
+  assert.strictEqual(best.score, 99);
+  assert.strictEqual(best.equivalent, true);
+  for (const [index, analysis] of analyses.entries()) {
+    assert(analysis.score >= 1 && analysis.score <= 99 && analysis.reasons.length >= 1 && analysis.reasons.length <= 3);
+    assert(analysis.contractRate >= 0 && analysis.contractRate <= 1);
+    assert(index === 0 || analyses[index - 1].score >= analysis.score);
+    const figures = quotedFigures(analysis.reasons[0]);
+    if (figures.length === 2) {
+      quoted += 1;
+      const [own, other] = figures;
+      assert(index === 0 ? own >= other : own <= other, `reason contradicts the ranking: ${analysis.reasons[0]}`);
+    }
+  }
+}
+assert(quoted > 20, `too few reasons quoted figures (${quoted})`);
+
+// ---- same deal played by the program ----
+state.mode = "versus";
+const played = startedDeal(4);
+played.simulation = false;
+while (played.phase === "playing") {
+  if (played.trickComplete) {
+    app.resolveTrick(played);
+    continue;
+  }
+  const seat = played.currentPlayer;
+  assert(app.playCard(played, seat, app.chooseOpponentCard(played, seat, { samples: 0 }).id));
+}
+const statsBefore = plain(state.stats);
+const matchesBefore = plain(state.matches || null);
+for (const game of [played]) {
+  const comparison = app.createCoachComparison(game, { runs: 2 });
+  assert.strictEqual(comparison.step(), true);
+  assert.strictEqual(comparison.step(), false);
+  const result = comparison.result();
+  assert.strictEqual(result.runs, 2);
+  assert.strictEqual(result.userScore, app.playerFinalScore(game, 0));
+  assert.strictEqual(result.contractId, "garde");
+  assert(result.min <= result.mean && result.mean <= result.max);
+}
+assert.deepStrictEqual(plain(state.stats), statsBefore, "comparison deals are never recorded");
+assert.deepStrictEqual(plain(state.matches || null), matchesBefore);
+
+assert.deepStrictEqual(missing(), [], "every message key should exist");
+
+console.log("coach.test.js: OK");

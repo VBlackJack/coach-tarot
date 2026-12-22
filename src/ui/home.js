@@ -17,7 +17,7 @@
 "use strict";
 
 function isResumableGame(game) {
-  return Boolean(game && game.phase !== "ended" && game.phase !== "passedOut");
+  return Boolean(game && !FINISHED_PHASES.includes(game.phase));
 }
 
 function gamePhaseLabel(game) {
@@ -27,7 +27,10 @@ function gamePhaseLabel(game) {
   if (game.phase === "bidding") {
     return "Enchères";
   }
-  if (game.phase === "dog") {
+  if (game.phase === "call") {
+    return t("game.ui.callTitle");
+  }
+  if (game.phase === "dog" || game.phase === "reveal") {
     return "Chien";
   }
   if (game.phase === "discard") {

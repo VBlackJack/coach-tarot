@@ -16,6 +16,14 @@
 
 "use strict";
 
+const CARD_RANK_NAME_KEYS = {
+  1: "game.card.rank.ace",
+  V: "game.card.rank.jack",
+  C: "game.card.rank.knight",
+  D: "game.card.rank.queen",
+  R: "game.card.rank.king",
+};
+
 const CARD_LIBRARY = createDeck();
 const CARD_BY_ID = new Map(CARD_LIBRARY.map((card) => [card.id, card]));
 
@@ -45,7 +53,7 @@ function createDeck() {
       id: `trump-${value}`,
       type: "trump",
       suit: "trump",
-      suitName: "Atout",
+      suitName: t("game.suit.trump"),
       symbol: "A",
       color: "gold",
       rank: String(value),
@@ -60,11 +68,11 @@ function createDeck() {
     id: "excuse",
     type: "excuse",
     suit: "excuse",
-    suitName: "Excuse",
+    suitName: t("game.suit.excuse"),
     symbol: "E",
     color: "blue",
     rank: "Excuse",
-    label: "Excuse",
+    label: t("game.card.excuse"),
     strength: 0,
     points: 4.5,
     bout: true,
@@ -76,7 +84,7 @@ function createDeck() {
 function cardById(id) {
   const card = CARD_BY_ID.get(id);
   if (!card) {
-    throw new Error(`Carte inconnue: ${id}`);
+    throw new Error(t("game.card.unknown", { id }));
   }
   return { ...card };
 }
@@ -118,20 +126,21 @@ function pointsOf(cards) {
 
 function cardName(card) {
   if (card.type === "trump") {
-    return `Atout ${card.label}`;
+    return t("game.card.trumpName", { value: card.label });
   }
   if (card.type === "excuse") {
-    return "Excuse";
+    return t("game.card.excuse");
   }
-  return `${card.label} de ${card.suitName}`;
+  const rankKey = CARD_RANK_NAME_KEYS[card.rank];
+  return t("game.card.suitName", { rank: rankKey ? t(rankKey) : card.label, suit: card.suitName });
 }
 
 function cardShort(card) {
   if (card.type === "trump") {
-    return `A${card.label}`;
+    return t("game.card.trumpShort", { value: card.label });
   }
   if (card.type === "excuse") {
-    return "Exc";
+    return t("game.card.excuseShort");
   }
   return `${card.label}${card.symbol}`;
 }

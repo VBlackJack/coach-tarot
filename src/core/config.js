@@ -18,17 +18,23 @@
 
 const PLAYER_PRESETS = {
   3: {
-    names: ["Vous", "Est", "Ouest"],
+    names: [t("game.seat.user"), t("game.seat.east"), t("game.seat.west")],
     positions: ["south", "east", "west"],
     dogSize: 6,
   },
   4: {
-    names: ["Vous", "Est", "Nord", "Ouest"],
+    names: [t("game.seat.user"), t("game.seat.east"), t("game.seat.north"), t("game.seat.west")],
     positions: ["south", "east", "north", "west"],
     dogSize: 6,
   },
   5: {
-    names: ["Vous", "Est", "Nord-Est", "Nord-Ouest", "Ouest"],
+    names: [
+      t("game.seat.user"),
+      t("game.seat.east"),
+      t("game.seat.northEast"),
+      t("game.seat.northWest"),
+      t("game.seat.west"),
+    ],
     positions: ["south", "east", "north-east", "north-west", "west"],
     dogSize: 3,
   },
@@ -37,39 +43,46 @@ const PLAYER_PRESETS = {
 const PLAYER_NAMES = PLAYER_PRESETS[4].names;
 
 const OPPONENT_SPEEDS = {
-  slow: { label: "Lente", bidDelay: 1500, cardDelay: 2000, trickDelay: 3800 },
-  normal: { label: "Normale", bidDelay: 900, cardDelay: 1200, trickDelay: 2400 },
-  fast: { label: "Rapide", bidDelay: 450, cardDelay: 650, trickDelay: 1300 },
+  slow: { label: t("game.speed.slow"), bidDelay: 1500, cardDelay: 2000, trickDelay: 3800 },
+  normal: { label: t("game.speed.normal"), bidDelay: 900, cardDelay: 1200, trickDelay: 2400 },
+  fast: { label: t("game.speed.fast"), bidDelay: 450, cardDelay: 650, trickDelay: 1300 },
 };
 
 const OPPONENT_LEVELS = {
-  beginner: { label: "Débutant", samples: 4, randomness: 0.48, bidFactor: 0.86 },
-  normal: { label: "Normal", samples: 14, randomness: 0.22, bidFactor: 1 },
-  strong: { label: "Fort", samples: 26, randomness: 0.08, bidFactor: 1.08 },
+  beginner: { label: t("game.level.beginner"), samples: 4, randomness: 0.48, bidFactor: 0.86 },
+  normal: { label: t("game.level.normal"), samples: 14, randomness: 0.22, bidFactor: 1 },
+  strong: { label: t("game.level.strong"), samples: 26, randomness: 0.08, bidFactor: 1.08 },
 };
 
 const COACH_MODES = {
-  none: { label: "Sans aide" },
-  hint: { label: "Indice avant" },
-  review: { label: "Analyse après" },
-  full: { label: "Coach complet" },
+  none: { label: t("game.coachMode.none") },
+  hint: { label: t("game.coachMode.hint") },
+  review: { label: t("game.coachMode.review") },
+  full: { label: t("game.coachMode.full") },
 };
 
 const SIDE_TABS = [
-  { id: "coach", label: "Coach" },
-  { id: "score", label: "Score" },
-  { id: "history", label: "Historique" },
+  { id: "coach", label: t("game.panel.coach") },
+  { id: "score", label: t("game.panel.score") },
+  { id: "history", label: t("game.panel.history") },
 ];
 
 const SIDE_PANELS = [
-  { id: "actions", label: "Actions" },
-  { id: "coach", label: "Coach" },
-  { id: "score", label: "Score" },
-  { id: "history", label: "Historique" },
-  { id: "settings", label: "Réglages" },
+  { id: "actions", label: t("game.panel.actions") },
+  { id: "coach", label: t("game.panel.coach") },
+  { id: "score", label: t("game.panel.score") },
+  { id: "history", label: t("game.panel.history") },
+  { id: "settings", label: t("game.panel.settings") },
 ];
 
 const BOUT_IDS = ["trump-1", "trump-21", "excuse"];
+
+// Highest level first: the first threshold reached wins.
+const HANDFUL_TIERS = [
+  { id: "triple", bonus: 40, name: t("game.handful.triple") },
+  { id: "double", bonus: 30, name: t("game.handful.double") },
+  { id: "poignee", bonus: 20, name: t("game.handful.single") },
+];
 
 const HANDFUL_THRESHOLDS = {
   3: { poignee: 13, double: 15, triple: 18 },
@@ -78,10 +91,10 @@ const HANDFUL_THRESHOLDS = {
 };
 
 const SUITS = [
-  { id: "spades", name: "Pique", symbol: "♠", color: "black" },
-  { id: "hearts", name: "Cœur", symbol: "♥", color: "red" },
-  { id: "diamonds", name: "Carreau", symbol: "♦", color: "red" },
-  { id: "clubs", name: "Trèfle", symbol: "♣", color: "black" },
+  { id: "spades", name: t("game.suit.spades"), symbol: "♠", color: "black" },
+  { id: "hearts", name: t("game.suit.hearts"), symbol: "♥", color: "red" },
+  { id: "diamonds", name: t("game.suit.diamonds"), symbol: "♦", color: "red" },
+  { id: "clubs", name: t("game.suit.clubs"), symbol: "♣", color: "black" },
 ];
 
 const RANKS = [
@@ -102,18 +115,18 @@ const RANKS = [
 ];
 
 const MODES = [
-  { id: "home", label: "Accueil", icon: "home" },
-  { id: "learn", label: "Apprentissage", icon: "book" },
-  { id: "guided", label: "Partie guidée", icon: "cards" },
-  { id: "versus", label: "Contre ordinateur", icon: "computer" },
-  { id: "strategy", label: "Stratégies", icon: "target" },
+  { id: "home", label: t("game.mode.home"), icon: "home" },
+  { id: "learn", label: t("game.mode.learn"), icon: "book" },
+  { id: "guided", label: t("game.mode.guided"), icon: "cards" },
+  { id: "versus", label: t("game.mode.versus"), icon: "computer" },
+  { id: "strategy", label: t("game.mode.strategy"), icon: "target" },
 ];
 
 const CONTRACTS = {
-  petite: { id: "petite", name: "Petite", multiplier: 1, dogMode: "take" },
-  garde: { id: "garde", name: "Garde", multiplier: 2, dogMode: "take" },
-  gardeSans: { id: "gardeSans", name: "Garde sans le chien", multiplier: 4, dogMode: "taker" },
-  gardeContre: { id: "gardeContre", name: "Garde contre le chien", multiplier: 6, dogMode: "defense" },
+  petite: { id: "petite", name: t("game.contract.petite"), multiplier: 1, dogMode: "take" },
+  garde: { id: "garde", name: t("game.contract.garde"), multiplier: 2, dogMode: "take" },
+  gardeSans: { id: "gardeSans", name: t("game.contract.gardeSans"), multiplier: 4, dogMode: "taker" },
+  gardeContre: { id: "gardeContre", name: t("game.contract.gardeContre"), multiplier: 6, dogMode: "defense" },
 };
 
 const DEFAULT_CONTRACT_ID = "garde";
@@ -121,12 +134,30 @@ const CONTRACT_ORDER = ["petite", "garde", "gardeSans", "gardeContre"];
 const PASS_BID = "pass";
 
 const OPPONENT_PROFILES = [
-  { id: "player", label: "Joueur", risk: 0.95, defense: 0.8, memory: 0.8 },
-  { id: "prudent", label: "Prudent", risk: 0.78, defense: 1.08, memory: 0.9 },
-  { id: "aggressive", label: "Agressif", risk: 1.18, defense: 0.85, memory: 0.65 },
-  { id: "defender", label: "Défenseur", risk: 0.9, defense: 1.22, memory: 1 },
+  { id: "player", label: t("game.profile.player"), risk: 0.95, defense: 0.8, memory: 0.8 },
+  { id: "prudent", label: t("game.profile.prudent"), risk: 0.78, defense: 1.08, memory: 0.9 },
+  { id: "aggressive", label: t("game.profile.aggressive"), risk: 1.18, defense: 0.85, memory: 0.65 },
+  { id: "defender", label: t("game.profile.defender"), risk: 0.9, defense: 1.22, memory: 1 },
 ];
 
 const STORAGE_KEY = "coach-tarot-progress-v2";
 const LEGACY_STORAGE_KEYS = ["tarot-trainer-progress-v2"];
+const GAMES_STORAGE_KEY = "coach-tarot-games-v3";
+const GAMES_STORAGE_VERSION = 3;
+// Bumped when the scale of the stored coach gaps changes, to reset them once.
+const COACH_SCALE = 2;
 const DOG_TEST_SEQUENCE = "chien";
+
+const PETIT_ID = "trump-1";
+const EXCUSE_ID = "excuse";
+const DEAL_PACKET_SIZES = { 3: 4, 4: 3, 5: 3 };
+const CALLING_PLAYER_COUNT = 5;
+const CALL_RANKS = ["R", "D", "C", "V"];
+const TOTAL_POINTS = 91;
+const BOUT_TARGETS = [56, 51, 41, 36];
+const CONTRACT_BASE_SCORE = 25;
+const PETIT_BONUS = 10;
+const SLAM_BONUS = 200;
+const COMPENSATION_POINTS = 0.5;
+const MATCH_DEAL_LIMIT = 200;
+const FINISHED_PHASES = ["ended", "passedOut", "cancelled"];

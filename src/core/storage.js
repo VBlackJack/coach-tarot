@@ -24,6 +24,19 @@ function cloneGame(game) {
       hand: player.hand.map(cloneCard),
       won: player.won ? player.won.map(cloneCard) : [],
     })),
+    revealedDog: (game.revealedDog || []).map(cloneCard),
+    shownDiscard: (game.shownDiscard || []).map(cloneCard),
+    bidding: game.bidding
+      ? {
+          ...game.bidding,
+          passed: [...(game.bidding.passed || [])],
+          spoken: [...(game.bidding.spoken || [])],
+          history: (game.bidding.history || []).map((entry) => ({ ...entry })),
+        }
+      : game.bidding,
+    handfuls: (game.handfuls || []).map((handful) => ({ ...handful, cards: [...(handful.cards || [])] })),
+    pendingExcuseCompensations: (game.pendingExcuseCompensations || []).map((entry) => ({ ...entry })),
+    cancelled: game.cancelled ? { ...game.cancelled } : null,
     dog: game.dog ? game.dog.map(cloneCard) : [],
     discard: game.discard ? game.discard.map(cloneCard) : [],
     trick: game.trick.map((entry) => ({ player: entry.player, card: cloneCard(entry.card) })),
@@ -54,6 +67,7 @@ function defaultProgress() {
     cumulativeUserScore: 0,
     cumulativeCoachGap: 0,
     analyzedGameChoices: 0,
+    coachScale: COACH_SCALE,
     lastMode: "home",
   };
 }
@@ -108,6 +122,12 @@ function sanitizeProgress(input = {}) {
     stats[field] = finiteNumber(source[field], defaults[field]);
   }
 
+  // Coach gaps measured on another scale cannot be compared: start them again.
+  if (source.coachScale !== COACH_SCALE) {
+    stats.cumulativeCoachGap = 0;
+    stats.analyzedGameChoices = 0;
+  }
+
   if (typeof source.lastMode === "string" && MODES.some((mode) => mode.id === source.lastMode)) {
     stats.lastMode = source.lastMode;
   }
@@ -144,23 +164,24 @@ function sanitizeSettings(input = {}) {
   return settings;
 }
 
-function readStoredData() {
+function readStoredKey(key) {
   try {
-    if (typeof localStorage === "undefined") {
-      return {};
-    }
-
-    const keys = [STORAGE_KEY, ...LEGACY_STORAGE_KEYS];
-    for (const key of keys) {
-      const raw = localStorage.getItem(key);
-      if (raw) {
-        return JSON.parse(raw);
-      }
-    }
-    return {};
+    const raw = typeof localStorage === "undefined" ? null : localStorage.getItem(key);
+    const data = raw ? JSON.parse(raw) : null;
+    return data && typeof data === "object" ? data : null;
   } catch (error) {
-    return {};
+    return null;
   }
+}
+
+function readStoredData() {
+  for (const key of [STORAGE_KEY, ...LEGACY_STORAGE_KEYS]) {
+    const data = readStoredKey(key);
+    if (data) {
+      return data;
+    }
+  }
+  return {};
 }
 
 function loadProgress() {
@@ -220,7 +241,8 @@ function sanitizeStoredPlayer(player, index, playerCount, taker) {
     hand: sortHand(reviveStoredCards(player?.hand)),
     won,
     tricks: nonNegativeInteger(player?.tricks, 0),
-    points: pointsOf(won),
+    pointsAdjustment: finiteNumber(player?.pointsAdjustment, 0),
+    points: pointsOf(won) + finiteNumber(player?.pointsAdjustment, 0),
     announcedHandful: Boolean(player?.announcedHandful),
   };
 }
@@ -280,7 +302,7 @@ function sanitizeStoredAnalysis(analysis) {
     averageTeamSwing: finiteNumber(analysis?.averageTeamSwing, finiteNumber(analysis?.averageSwing, 0)),
     winsNow: Boolean(analysis?.winsNow),
     teamWinNow: Boolean(analysis?.teamWinNow),
-    headline: typeof analysis?.headline === "string" ? analysis.headline.slice(0, 160) : "Carte jouable",
+    headline: typeof analysis?.headline === "string" ? analysis.headline.slice(0, 160) : t("game.stored.headline"),
     reasons: Array.isArray(analysis?.reasons)
       ? analysis.reasons.filter((reason) => typeof reason === "string").slice(0, 5)
       : [],
@@ -345,34 +367,82 @@ function sanitizeStoredTrickReviews(reviews, playerCount) {
     .slice(0, 80);
 }
 
-function sanitizeStoredBidding(bidding, playerCount) {
-  const passed = Array.isArray(bidding?.passed)
-    ? Array.from({ length: playerCount }, (_, index) => Boolean(bidding.passed[index]))
-    : Array(playerCount).fill(false);
+function sanitizeStoredFlags(flags, playerCount) {
+  return Array.from({ length: playerCount }, (_, index) => Boolean(Array.isArray(flags) && flags[index]));
+}
+
+function sanitizeStoredBidding(bidding, playerCount, dealer) {
+  const defaults = createBiddingState(playerCount, dealer);
   const highestContractId =
     typeof bidding?.highestContractId === "string" && CONTRACTS[bidding.highestContractId]
       ? bidding.highestContractId
       : null;
   const highestBidder = highestContractId === null ? null : boundedPlayerIndex(bidding?.highestBidder, playerCount, 0);
+  const history = Array.isArray(bidding?.history)
+    ? bidding.history
+        .map((entry) => ({
+          player: boundedPlayerIndex(entry?.player, playerCount, 0),
+          bid: entry?.bid === PASS_BID || CONTRACTS[entry?.bid] ? entry.bid : PASS_BID,
+        }))
+        .slice(-24)
+    : [];
+  const spoken = sanitizeStoredFlags(bidding?.spoken, playerCount);
+  for (const entry of history) {
+    spoken[entry.player] = true;
+  }
 
   return {
-    currentPlayer: boundedPlayerIndex(bidding?.currentPlayer, playerCount, 0),
-    passed,
+    currentPlayer: boundedPlayerIndex(bidding?.currentPlayer, playerCount, defaults.currentPlayer),
+    firstPlayer: boundedPlayerIndex(bidding?.firstPlayer, playerCount, defaults.firstPlayer),
+    passed: sanitizeStoredFlags(bidding?.passed, playerCount),
+    spoken,
     highestBidder,
     highestContractId,
-    history: Array.isArray(bidding?.history)
-      ? bidding.history
-          .map((entry) => ({
-            player: boundedPlayerIndex(entry?.player, playerCount, 0),
-            bid:
-              entry?.bid === PASS_BID || CONTRACTS[entry?.bid]
-                ? entry.bid
-                : PASS_BID,
-          }))
-          .slice(-24)
-      : [],
+    history,
     turnsSinceBid: nonNegativeInteger(bidding?.turnsSinceBid, 0),
   };
+}
+
+function sanitizeStoredSeat(value, playerCount) {
+  const seat = Number(value);
+  return value !== null && Number.isInteger(seat) && seat >= 0 && seat < playerCount ? seat : null;
+}
+
+function sanitizeStoredHandfuls(handfuls, playerCount) {
+  if (!Array.isArray(handfuls)) {
+    return [];
+  }
+  return handfuls
+    .map((handful) => {
+      const tier = HANDFUL_TIERS.find((item) => item.bonus === handful?.bonus);
+      const player = sanitizeStoredSeat(handful?.player, playerCount);
+      if (!tier || player === null) {
+        return null;
+      }
+      return {
+        player,
+        level: tier.name,
+        bonus: tier.bonus,
+        cards: reviveStoredCards(handful.cards).map((card) => card.id),
+      };
+    })
+    .filter(Boolean)
+    .slice(0, playerCount);
+}
+
+function sanitizeStoredInitialDeal(deal, playerCount) {
+  const dealer = sanitizeStoredSeat(deal?.dealer, playerCount);
+  if (dealer === null || !Array.isArray(deal.hands) || deal.hands.length !== playerCount) {
+    return null;
+  }
+
+  const dogSize = dogSizeForCount(playerCount);
+  const handSize = (CARD_LIBRARY.length - dogSize) / playerCount;
+  const ids = (cards) => reviveStoredCards(cards).map((card) => card.id);
+  const hands = deal.hands.map(ids);
+  const dog = ids(deal.dog);
+  const complete = dog.length === dogSize && hands.every((hand) => hand.length === handSize);
+  return complete && new Set([...dog, ...hands.flat()]).size === CARD_LIBRARY.length ? { dealer, hands, dog } : null;
 }
 
 function sanitizeStoredFinalScore(score, game) {
@@ -399,6 +469,8 @@ function sanitizeStoredFinalScore(score, game) {
     petitBonus: finiteNumber(score.petitBonus, 0),
     handfulBonus: finiteNumber(score.handfulBonus, 0),
     signedScore: finiteNumber(score.signedScore, 0),
+    slam: null,
+    slamBonus: 0,
     success: Boolean(score.success),
     winnerTeam,
   };
@@ -414,12 +486,11 @@ function sanitizeStoredGame(rawGame, kind) {
     return null;
   }
 
-  const validPhases = ["bidding", "dog", "discard", "playing", "passedOut", "ended"];
+  const validPhases = ["bidding", "call", "dog", "reveal", "discard", "playing", ...FINISHED_PHASES];
   const phase = validPhases.includes(rawGame.phase) ? rawGame.phase : "bidding";
-  const taker =
-    rawGame.taker === null || rawGame.taker === undefined
-      ? null
-      : boundedPlayerIndex(rawGame.taker, playerCount, 0);
+  const taker = sanitizeStoredSeat(rawGame.taker, playerCount);
+  const dealer = sanitizeStoredSeat(rawGame.dealer, playerCount) ?? playerCount - 1;
+  const cancelledSeat = sanitizeStoredSeat(rawGame.cancelled?.player, playerCount);
   const contract =
     typeof rawGame.contract?.id === "string" && CONTRACTS[rawGame.contract.id]
       ? CONTRACTS[rawGame.contract.id]
@@ -439,7 +510,21 @@ function sanitizeStoredGame(rawGame, kind) {
       : [],
     taker,
     contract,
-    bidding: sanitizeStoredBidding(rawGame.bidding, playerCount),
+    dealer,
+    bidding: sanitizeStoredBidding(rawGame.bidding, playerCount, dealer),
+    cancelled: phase === "cancelled" && cancelledSeat !== null ? { reason: "petitSec", player: cancelledSeat } : null,
+    revealedDog: reviveStoredCards(rawGame.revealedDog).slice(0, dogSize),
+    shownDiscard: reviveStoredCards(rawGame.shownDiscard)
+      .filter((card) => card.type === "trump")
+      .slice(0, dogSize),
+    partnerRevealed: rawGame.partnerRevealed === true,
+    slam: ["taker", "defense"].includes(rawGame.slam) ? rawGame.slam : null,
+    initialDeal: sanitizeStoredInitialDeal(rawGame.initialDeal, playerCount),
+    replay: rawGame.replay === true,
+    simulation: false,
+    matchRecorded: rawGame.matchRecorded === true,
+    dealNumber: nonNegativeInteger(rawGame.dealNumber, 1),
+    testDeal: rawGame.testDeal === "dog-easter-egg" ? rawGame.testDeal : undefined,
     pendingExcuseCompensations: Array.isArray(rawGame.pendingExcuseCompensations)
       ? rawGame.pendingExcuseCompensations
           .map((compensation) => ({
@@ -448,15 +533,7 @@ function sanitizeStoredGame(rawGame, kind) {
           }))
           .slice(0, 8)
       : [],
-    handfuls: Array.isArray(rawGame.handfuls)
-      ? rawGame.handfuls
-          .map((handful) => ({
-            player: boundedPlayerIndex(handful?.player, playerCount, 0),
-            level: typeof handful?.level === "string" ? handful.level.slice(0, 40) : "poignée",
-            bonus: finiteNumber(handful?.bonus, 0),
-          }))
-          .slice(0, playerCount)
-      : [],
+    handfuls: sanitizeStoredHandfuls(rawGame.handfuls, playerCount),
     potentialHandfuls: Array.isArray(rawGame.potentialHandfuls) ? rawGame.potentialHandfuls.slice(0, playerCount) : [],
     petitAuBout:
       rawGame.petitAuBout && typeof rawGame.petitAuBout === "object"
@@ -478,7 +555,7 @@ function sanitizeStoredGame(rawGame, kind) {
     phase,
     log: Array.isArray(rawGame.log)
       ? rawGame.log.filter((entry) => typeof entry === "string").slice(0, 80)
-      : [`Donne reprise à ${playerCount} joueurs.`],
+      : [t("game.deal.resumed", { count: playerCount })],
     hint: Array.isArray(rawGame.hint) ? rawGame.hint.map(sanitizeStoredAnalysis).filter(Boolean).slice(0, 8) : null,
     hintSelectedId: typeof rawGame.hintSelectedId === "string" ? rawGame.hintSelectedId : null,
     hintTitle: typeof rawGame.hintTitle === "string" ? rawGame.hintTitle.slice(0, 80) : null,
@@ -492,7 +569,7 @@ function sanitizeStoredGame(rawGame, kind) {
             title:
               typeof rawGame.lastUserFeedback.title === "string"
                 ? rawGame.lastUserFeedback.title.slice(0, 80)
-                : "Retour du coach",
+                : t("game.stored.feedbackTitle"),
             detail:
               typeof rawGame.lastUserFeedback.detail === "string"
                 ? rawGame.lastUserFeedback.detail.slice(0, 220)
@@ -511,7 +588,7 @@ function sanitizeStoredGame(rawGame, kind) {
             title:
               typeof rawGame.inspectedIllegalCard.title === "string"
                 ? rawGame.inspectedIllegalCard.title.slice(0, 80)
-                : "Carte non jouable",
+                : t("game.stored.illegalTitle"),
             reason:
               typeof rawGame.inspectedIllegalCard.reason === "string"
                 ? rawGame.inspectedIllegalCard.reason.slice(0, 220)
@@ -521,10 +598,7 @@ function sanitizeStoredGame(rawGame, kind) {
     beginnerDeal: Boolean(rawGame.beginnerDeal),
     finalScore: null,
     calledCard: reviveStoredCard(rawGame.calledCard),
-    calledPlayer:
-      rawGame.calledPlayer === null || rawGame.calledPlayer === undefined
-        ? null
-        : boundedPlayerIndex(rawGame.calledPlayer, playerCount, 0),
+    calledPlayer: sanitizeStoredSeat(rawGame.calledPlayer, playerCount),
     lastPlay:
       rawGame.lastPlay && reviveStoredCard(rawGame.lastPlay.card)
         ? {
@@ -536,7 +610,10 @@ function sanitizeStoredGame(rawGame, kind) {
     statsRecorded: Boolean(rawGame.statsRecorded),
   };
 
-  if (game.phase !== "bidding" && !game.contract) {
+  if (!["bidding", "passedOut", "cancelled"].includes(game.phase) && (!game.contract || game.taker === null)) {
+    return null;
+  }
+  if (game.phase === "cancelled" && !game.cancelled) {
     return null;
   }
 
@@ -547,21 +624,102 @@ function sanitizeStoredGame(rawGame, kind) {
   return game;
 }
 
-function loadSavedGames() {
-  const stored = readStoredData();
-  const saved = stored?.games && typeof stored.games === "object" ? stored.games : {};
-  const games = {
-    guided: sanitizeStoredGame(saved.guided, "guided"),
-    versus: sanitizeStoredGame(saved.versus, "versus"),
+// Saves written before the official rules: keep what can be finished, redeal an auction already started.
+function migrateLegacyGame(rawGame, kind) {
+  const game = sanitizeStoredGame(rawGame, kind);
+  if (!game) {
+    return { game: null, redeal: null };
+  }
+
+  const auctionUntouched = game.phase === "bidding" && game.bidding.history.length === 0;
+  if (!auctionUntouched && !["dog", "discard", "playing", "ended"].includes(game.phase)) {
+    return { game: null, redeal: game.playerCount };
+  }
+
+  if (auctionUntouched) {
+    game.leader = nextPlayer(game.dealer, game.playerCount);
+    game.currentPlayer = game.leader;
+    return { game, redeal: null };
+  }
+
+  game.bidding.spoken = Array(game.playerCount).fill(true);
+  if (game.phase === "dog" && !rawGame.revealedDog) {
+    game.revealedDog = game.dog.map(cloneCard);
+  }
+  if (game.calledCard) {
+    game.partnerRevealed = game.playedCards.some((entry) => entry.card.id === game.calledCard.id);
+  }
+  // Already counted in the statistics, and no score sheet existed.
+  game.matchRecorded = game.phase === "ended";
+  return { game, redeal: null };
+}
+
+function sanitizeStoredMatch(match, game) {
+  const playerCount = Number(match?.playerCount);
+  if (!PLAYER_PRESETS[playerCount]) {
+    return game
+      ? { ...createMatch(game.playerCount), dealNumber: game.dealNumber || 1, dealer: game.dealer }
+      : null;
+  }
+
+  const scores = (values) => Array.from({ length: playerCount }, (_, seat) => finiteNumber(values?.[seat], 0));
+  return {
+    playerCount,
+    dealNumber: nonNegativeInteger(match.dealNumber, 0),
+    dealer: sanitizeStoredSeat(match.dealer, playerCount),
+    totals: scores(match.totals),
+    deals: (Array.isArray(match.deals) ? match.deals : [])
+      .map((deal) => {
+        const taker = sanitizeStoredSeat(deal?.taker, playerCount);
+        if (taker === null || !CONTRACTS[deal.contractId]) {
+          return null;
+        }
+        return {
+          dealNumber: nonNegativeInteger(deal.dealNumber, 1),
+          taker,
+          partner: sanitizeStoredSeat(deal.partner, playerCount),
+          contractId: deal.contractId,
+          success: Boolean(deal.success),
+          delta: finiteNumber(deal.delta, 0),
+          scores: scores(deal.scores),
+        };
+      })
+      .filter(Boolean)
+      .slice(-MATCH_DEAL_LIMIT),
   };
+}
+
+function loadSavedGames() {
+  const current = readStoredKey(GAMES_STORAGE_KEY);
+  const isCurrent = current?.version === GAMES_STORAGE_VERSION;
+  const source = isCurrent || current?.games ? current : readStoredData();
+  const games = {};
+  const matches = {};
+  const redeals = {};
+
+  for (const kind of ["guided", "versus"]) {
+    const rawGame = source?.games?.[kind];
+    if (isCurrent) {
+      games[kind] = sanitizeStoredGame(rawGame, kind);
+    } else {
+      const migrated = migrateLegacyGame(rawGame, kind);
+      games[kind] = migrated.game;
+      if (migrated.redeal) {
+        redeals[kind] = migrated.redeal;
+      }
+    }
+    matches[kind] = sanitizeStoredMatch(source?.matches?.[kind], games[kind]);
+  }
+
   const maxId = Math.max(0, ...Object.values(games).map((game) => game?.id || 0));
-  return { games, maxId };
+  return { games, matches, redeals, maxId };
 }
 
 function serializeSavedGames(games) {
+  const serialize = (game) => (game && !game.simulation ? cloneGame(game) : null);
   return {
-    guided: games.guided ? cloneGame(games.guided) : null,
-    versus: games.versus ? cloneGame(games.versus) : null,
+    guided: serialize(games.guided),
+    versus: serialize(games.versus),
   };
 }
 
@@ -570,9 +728,14 @@ function saveProgress() {
     if (typeof localStorage !== "undefined") {
       state.stats = sanitizeProgress(state.stats);
       state.settings = sanitizeSettings(state.settings);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ stats: state.stats, settings: state.settings }));
       localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({ stats: state.stats, settings: state.settings, games: serializeSavedGames(state.games) })
+        GAMES_STORAGE_KEY,
+        JSON.stringify({
+          version: GAMES_STORAGE_VERSION,
+          games: serializeSavedGames(state.games),
+          matches: state.matches,
+        })
       );
     }
   } catch (error) {
@@ -595,7 +758,7 @@ function recordLearningAttempt(analyses, selectedCardId) {
 }
 
 function recordGameFinished(game) {
-  if (game.statsRecorded || !game.finalScore) {
+  if (game.statsRecorded || game.replay || game.simulation || !game.finalScore) {
     return;
   }
 

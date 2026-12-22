@@ -17,6 +17,9 @@
 "use strict";
 
 function scheduleOpponents() {
+  if (state.pendingConfirmation) {
+    return;
+  }
   const game = getCurrentGame();
   if (game?.phase === "bidding") {
     scheduleBiddingOpponents();
@@ -50,7 +53,10 @@ function scheduleOpponents() {
 
     const playerIndex = liveGame.currentPlayer;
     const choice = chooseOpponentCard(liveGame, playerIndex, { perfectKnowledge: false });
-    playCard(liveGame, playerIndex, choice.id);
+    if (!playCard(liveGame, playerIndex, choice.id)) {
+      // Never let a rejected choice freeze the table.
+      playCard(liveGame, playerIndex, legalCardsFor(liveGame, playerIndex)[0].id);
+    }
     state.animating = false;
     state.opponentTimer = null;
     saveProgress();

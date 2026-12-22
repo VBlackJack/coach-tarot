@@ -31,6 +31,11 @@ const state = {
     guided: SAVED_GAMES.games.guided,
     versus: SAVED_GAMES.games.versus,
   },
+  matches: {
+    guided: SAVED_GAMES.matches.guided,
+    versus: SAVED_GAMES.matches.versus,
+  },
+  pendingConfirmation: null,
   stats: loadProgress(),
   settings: { ...loadSettings(), navCollapsed: false },
   message: "",
@@ -38,6 +43,11 @@ const state = {
   opponentTimer: null,
   gameSequence: Math.max(1, SAVED_GAMES.maxId || 1),
 };
+
+// Legacy deals that could not be resumed are dealt again.
+for (const [mode, playerCount] of Object.entries(SAVED_GAMES.redeals)) {
+  state.games[mode] = dealMatchGame(mode, playerCount);
+}
 
 function getCurrentGame() {
   return state.games[state.mode];

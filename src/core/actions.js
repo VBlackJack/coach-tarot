@@ -18,60 +18,137 @@
 
 function ensureGame(mode) {
   if (!state.games[mode]) {
-    state.games[mode] = createNewGame(mode);
+    state.games[mode] = dealMatchGame(mode);
   }
   return state.games[mode];
 }
 
-function startNewGameMode(mode) {
-  if (mode !== "guided" && mode !== "versus") {
+// True when leaving the deal would lose something.
+function gameInProgress(game) {
+  return Boolean(game && !FINISHED_PHASES.includes(game.phase) && game.bidding?.history.length > 0);
+}
+
+// Holds a destructive action until the user confirms it.
+function needsConfirmation(game, options, action, params = {}) {
+  if (options.confirmed || !gameInProgress(game)) {
+    return false;
+  }
+  cancelOpponentTimer();
+  state.pendingConfirmation = { action, params };
+  render();
+  return true;
+}
+
+function confirmPendingAction() {
+  const pending = state.pendingConfirmation;
+  if (!pending) {
+    return;
+  }
+  state.pendingConfirmation = null;
+  const options = { confirmed: true };
+  const actions = {
+    startNewGameMode: () => startNewGameMode(pending.params.mode, options),
+    startFirstGame: () => startFirstGame(options),
+    restartCurrent: () => restartCurrent(options),
+    activateDogTestDeal: () => activateDogTestDeal(options),
+    setPlayerCount: () => setPlayerCount(pending.params.playerCount, options),
+    startNewMatch: () => startNewMatch(options),
+  };
+  actions[pending.action]?.();
+}
+
+function cancelPendingAction() {
+  state.pendingConfirmation = null;
+  render();
+  scheduleOpponents();
+}
+
+function startNewGameMode(mode, options = {}) {
+  if (!isGameMode(mode) || needsConfirmation(state.games[mode], options, "startNewGameMode", { mode })) {
     return;
   }
   cancelOpponentTimer();
-  state.games[mode] = createNewGame(mode);
+  state.games[mode] = dealMatchGame(mode);
   setMode(mode);
+}
+
+function commitDeal() {
+  saveProgress();
+  render();
+  scheduleOpponents();
+}
+
+function startNextDeal() {
+  const game = getCurrentGame();
+  if (!isGameMode() || !game || !FINISHED_PHASES.includes(game.phase)) {
+    return;
+  }
+  cancelOpponentTimer();
+  state.games[state.mode] = dealMatchGame(state.mode);
+  commitDeal();
+  resetScrollPosition();
+}
+
+// Same cards, same dealer; a replay never counts.
+function replayDeal() {
+  const game = getCurrentGame();
+  if (!isGameMode() || !game?.initialDeal || !FINISHED_PHASES.includes(game.phase)) {
+    return;
+  }
+  cancelOpponentTimer();
+  const replay = createNewGame(state.mode, game.playerCount, {
+    initialDeal: game.initialDeal,
+    dealer: game.initialDeal.dealer,
+  });
+  replay.replay = true;
+  replay.dealNumber = game.dealNumber;
+  state.games[state.mode] = replay;
+  commitDeal();
+  resetScrollPosition();
+}
+
+function startNewMatch(options = {}) {
+  if (!isGameMode() || needsConfirmation(getCurrentGame(), options, "startNewMatch")) {
+    return;
+  }
+  cancelOpponentTimer();
+  state.matches[state.mode] = createMatch(state.settings.playerCount);
+  state.games[state.mode] = dealMatchGame(state.mode);
+  commitDeal();
+  resetScrollPosition();
 }
 
 function placeBid(contractId) {
   const game = getCurrentGame();
-  if (!game || game.phase !== "bidding") {
+  if (!game || game.phase !== "bidding" || (game.bidding.currentPlayer === 0 && state.animating)) {
     return;
   }
 
-  const playerIndex = game.bidding.currentPlayer;
-  if (playerIndex === 0 && state.animating) {
-    return;
-  }
-
-  const isPass = contractId === PASS_BID;
-  if (!isPass && !nextContractOptions(game.bidding.highestContractId).includes(contractId)) {
-    game.feedback = "Cette enchere ne monte pas assez haut.";
+  if (!applyBid(game, contractId)) {
+    game.feedback = t("game.bidding.tooLow");
     render();
     return;
-  }
-
-  if (isPass) {
-    game.bidding.passed[playerIndex] = true;
-    game.bidding.turnsSinceBid += 1;
-    game.bidding.history.push({ player: playerIndex, bid: PASS_BID });
-    game.log.unshift(`${playerName(game, playerIndex)} passe.`);
-  } else {
-    game.bidding.highestBidder = playerIndex;
-    game.bidding.highestContractId = contractId;
-    game.bidding.turnsSinceBid = 0;
-    game.bidding.history.push({ player: playerIndex, bid: contractId });
-    game.log.unshift(`${playerName(game, playerIndex)} annonce ${CONTRACTS[contractId].name}.`);
-  }
-
-  if (shouldFinishBidding(game)) {
-    finishBidding(game);
-  } else {
-    game.bidding.currentPlayer = nextBidder(game, playerIndex);
   }
 
   saveProgress();
   render();
   scheduleOpponents();
+}
+
+function callCard(cardId) {
+  const game = getCurrentGame();
+  if (!game || game.phase !== "call" || game.taker !== 0 || !applyCall(game, cardId)) {
+    return;
+  }
+  commitDeal();
+}
+
+function continueAfterReveal() {
+  const game = getCurrentGame();
+  if (!game || !completeReveal(game)) {
+    return;
+  }
+  commitDeal();
 }
 
 function applyDiscardSuggestion() {
@@ -82,7 +159,7 @@ function applyDiscardSuggestion() {
   }
 
   game.selectedDiscard = suggestion.map((card) => card.id);
-  game.feedback = `Suggestion du coach appliquée: ${suggestion.map(cardShort).join(", ")}.`;
+  game.feedback = t("game.discard.suggestion", { cards: suggestion.map(cardShort).join(", ") });
   state.settings.sidePanel = "coach";
   saveProgress();
   render();
@@ -96,6 +173,7 @@ function resetScrollPosition() {
 
 function setMode(mode) {
   cancelOpponentTimer();
+  state.pendingConfirmation = null;
   state.mode = mode;
   state.settings.navCollapsed = mode !== "home";
   state.stats.lastMode = mode;
@@ -109,7 +187,10 @@ function setMode(mode) {
   scheduleOpponents();
 }
 
-function startFirstGame() {
+function startFirstGame(options = {}) {
+  if (needsConfirmation(state.games.guided, options, "startFirstGame")) {
+    return;
+  }
   cancelOpponentTimer();
   state.mode = "guided";
   state.settings.playerCount = 4;
@@ -120,61 +201,64 @@ function startFirstGame() {
   state.settings.navCollapsed = true;
   state.stats.lastMode = "guided";
   state.message = "";
-  const game = createNewGame("guided", 4);
+  state.matches.guided = createMatch(4);
+  const game = dealMatchGame("guided", 4);
   game.beginnerDeal = true;
-  game.feedback = "Première partie: laissez-vous guider étape par étape, sans chercher à tout mémoriser.";
-  game.log.unshift("Parcours première partie lancé.");
+  game.feedback = t("game.first.feedback");
+  game.log.unshift(t("game.first.log"));
   state.games.guided = game;
-  saveProgress();
-  render();
+  commitDeal();
   resetScrollPosition();
-  scheduleOpponents();
 }
 
-function restartCurrent() {
+function restartCurrent(options = {}) {
+  if (isGameMode() && needsConfirmation(getCurrentGame(), options, "restartCurrent")) {
+    return;
+  }
   cancelOpponentTimer();
   if (state.mode === "learn") {
     state.learning.selectedCardId = null;
     state.learning.inspectedIllegalCard = null;
     state.learning.analyses = [];
   }
-  if (state.mode === "guided" || state.mode === "versus") {
-    state.games[state.mode] = createNewGame(state.mode);
+  if (isGameMode()) {
+    state.games[state.mode] = dealMatchGame(state.mode);
   }
-  saveProgress();
-  render();
-  scheduleOpponents();
+  commitDeal();
 }
 
-function activateDogTestDeal() {
-  const mode = isGameMode(state.mode) ? state.mode : isGameMode(state.stats.lastMode) ? state.stats.lastMode : "versus";
+function activateDogTestDeal(options = {}) {
+  const mode = matchMode();
+  if (needsConfirmation(state.games[mode], options, "activateDogTestDeal")) {
+    return;
+  }
   cancelOpponentTimer();
   state.mode = mode;
   state.settings.navCollapsed = true;
   state.settings.coachMode = "full";
   state.settings.sidePanel = "actions";
   state.stats.lastMode = mode;
-  state.message = "Donne de test chien activée.";
+  state.message = t("game.first.dogTest");
   state.games[mode] = createDogTestGame(mode, state.settings.playerCount);
-  saveProgress();
-  render();
+  commitDeal();
   resetScrollPosition();
-  scheduleOpponents();
 }
 
-function setPlayerCount(playerCount) {
+function setPlayerCount(playerCount, options = {}) {
   if (!PLAYER_PRESETS[playerCount]) {
+    return;
+  }
+  const inGame = isGameMode();
+  if (inGame && needsConfirmation(getCurrentGame(), options, "setPlayerCount", { playerCount })) {
     return;
   }
   cancelOpponentTimer();
   state.settings.playerCount = playerCount;
-  saveProgress();
-  if (state.mode === "guided" || state.mode === "versus") {
-    state.games[state.mode] = createNewGame(state.mode, playerCount);
+  if (inGame) {
+    state.matches[state.mode] = createMatch(playerCount);
+    state.games[state.mode] = dealMatchGame(state.mode, playerCount);
   }
-  saveProgress();
-  render();
-  scheduleOpponents();
+  commitDeal();
 }
 
 function setOpponentSpeed(speed) {
@@ -305,11 +389,11 @@ function takeDog() {
 
   cancelOpponentTimer();
   game.players[game.taker].hand = sortHand([...game.players[game.taker].hand, ...game.dog]);
-  game.log.unshift(`${playerName(game, game.taker)} prend le chien et prépare son écart.`);
+  game.log.unshift(t("game.dog.takenByUser", { player: playerName(game, game.taker) }));
   game.dog = [];
   game.selectedDiscard = [];
   game.phase = "discard";
-  game.feedback = `Sélectionnez ${game.dogSize || 6} cartes autorisées pour l'écart.`;
+  game.feedback = t("game.discard.prompt", { count: game.dogSize || 6 });
   if (game.taker === 0) {
     state.settings.sidePanel = "coach";
   }
@@ -330,10 +414,10 @@ function toggleDiscard(cardId) {
     const card = hand.find((item) => item.id === cardId);
     game.inspectedIllegalCard = {
       cardId,
-      title: card ? `${cardName(card)} est protégée` : "Carte protégée",
-      reason: "Cette carte ne peut pas aller à l'écart tant qu'une carte plus faible est disponible.",
+      title: card ? t("game.discard.protectedTitle", { card: cardName(card) }) : t("game.discard.protectedCard"),
+      reason: t("game.discard.protectedReason"),
     };
-    game.feedback = "Carte protégée pour l'écart.";
+    game.feedback = t("game.discard.protectedFeedback");
     render();
     return;
   }
@@ -345,7 +429,10 @@ function toggleDiscard(cardId) {
     game.selectedDiscard = [...game.selectedDiscard, cardId];
   }
 
-  game.feedback = `${game.selectedDiscard.length} / ${requiredDiscard} cartes sélectionnées pour l'écart.`;
+  game.feedback = t("game.discard.selected", {
+    selected: game.selectedDiscard.length,
+    required: requiredDiscard,
+  });
   saveProgress();
   render();
 }
@@ -357,31 +444,20 @@ function confirmDiscard() {
   }
   const requiredDiscard = game.dogSize || 6;
   if (game.selectedDiscard.length !== requiredDiscard) {
-    game.feedback = `L'écart doit contenir exactement ${requiredDiscard} cartes.`;
+    game.feedback = t("game.discard.count", { count: requiredDiscard });
+    render();
+    return;
+  }
+  if (!isDiscardAllowed(game.players[game.taker].hand, game.selectedDiscard, requiredDiscard)) {
+    game.feedback = t("game.discard.invalid");
     render();
     return;
   }
 
-  const player = game.players[game.taker];
-  const discard = [];
-  for (const cardId of game.selectedDiscard) {
-    const card = removeCardFromHand(player.hand, cardId);
-    if (card) {
-      discard.push(card);
-      addCardToPile(player, card);
-    }
-  }
-
-  game.discard = discard;
-  game.selectedDiscard = [];
-  player.hand = sortHand(player.hand);
+  applyDiscard(game, game.selectedDiscard);
   game.phase = "playing";
-  autoAnnounceOpponentHandfuls(game);
-  game.feedback = "Ecart valide. La partie commence.";
-  game.log.unshift(`${playerName(game, game.taker)} écarte ${requiredDiscard} cartes.`);
-  saveProgress();
-  render();
-  scheduleOpponents();
+  game.feedback = t("game.discard.accepted");
+  commitDeal();
 }
 
 function playUserCard(cardId) {
@@ -390,12 +466,12 @@ function playUserCard(cardId) {
     return;
   }
   if (game.trickComplete) {
-    game.feedback = "Le pli est complet, les cartes vont être ramassées.";
+    game.feedback = t("game.play.trickPending");
     render();
     return;
   }
   if (game.currentPlayer !== 0) {
-    game.feedback = "Attendez votre tour.";
+    game.feedback = t("game.play.wait");
     render();
     return;
   }
@@ -405,14 +481,14 @@ function playUserCard(cardId) {
     return;
   }
 
-  if (!isLegalCard(card, game.players[0].hand, game.trick)) {
-    const reason = illegalReason(card, game.players[0].hand, game.trick);
+  if (!legalCardsFor(game, 0).some((legal) => legal.id === card.id)) {
+    const reason = illegalReasonFor(game, 0, card);
     game.inspectedIllegalCard = {
       cardId: card.id,
-      title: `${cardName(card)} est bloquée`,
+      title: t("game.play.blockedTitle", { card: cardName(card) }),
       reason,
     };
-    game.feedback = "Carte bloquée.";
+    game.feedback = t("game.play.blockedFeedback");
     render();
     return;
   }
@@ -429,7 +505,7 @@ function playUserCard(cardId) {
     if (coachAllowsReview()) {
       game.hint = before;
       game.hintSelectedId = card.id;
-      game.hintTitle = "Analyse de votre coup";
+      game.hintTitle = t("game.play.analysisTitle");
     }
   }
   playCard(game, 0, cardId);
@@ -440,8 +516,8 @@ function playUserCard(cardId) {
     game.lastUserFeedback.trickNumber = game.trickNumber;
     game.feedback =
       game.lastUserFeedback.tone === "success"
-        ? `Bon choix: ${playedAnalysis.headline}.`
-        : `Coach: ${cardName(best.card)} était mieux évaluée (${best.score} contre ${playedAnalysis.score}).`;
+        ? t("game.play.goodChoice", { headline: playedAnalysis.headline })
+        : t("game.play.betterCard", { card: cardName(best.card), best: best.score, played: playedAnalysis.score });
   } else {
     game.lastUserFeedback = feedbackFromAnalysis(playedAnalysis, before[0]);
     game.lastUserFeedback.trickNumber = game.trickNumber;
@@ -459,7 +535,7 @@ function requestHint() {
   }
   game.hint = bestAnalysis(game, 0, 90, { perfectKnowledge: false });
   game.hintSelectedId = game.hint[0]?.card.id || null;
-  game.hintTitle = "Aide avant de jouer";
+  game.hintTitle = t("game.play.hintTitle");
   game.inspectedIllegalCard = null;
   game.feedback = "";
   state.settings.sidePanel = "coach";
@@ -486,7 +562,7 @@ function selectLearningCard(cardId, countAttempt = true) {
     state.learning.inspectedIllegalCard = card
       ? {
           cardId,
-          title: `${cardName(card)} est bloquée`,
+          title: t("game.play.blockedTitle", { card: cardName(card) }),
           reason: illegalReason(card, scenarioGame.players[0].hand, scenarioGame.trick),
         }
       : null;
@@ -525,6 +601,7 @@ function switchScenario(index) {
 
 function useLessonScenario(index) {
   state.mode = "learn";
+  state.pendingConfirmation = null;
   state.settings.navCollapsed = true;
   saveProgress();
   switchScenario(index);

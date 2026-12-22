@@ -16,6 +16,68 @@
 
 "use strict";
 
+// Coach decisions: number of simulated deals and time limit of one analysis.
+const COACH_WORLDS = 400;
+const COACH_MAX_MS = 100;
+// A seeded analysis must be repeatable: its number of worlds should not depend on the speed of the machine.
+const SEEDED_MAX_MS = 1000;
+// Two cards are not told apart when the lost score is under this many standard errors, with a floor.
+const EQUIVALENCE_SIGMAS = 1.6;
+const EQUIVALENCE_FLOOR = 1;
+// Coach score lost for each score point lost beyond the simulation noise.
+const REGRET_TO_SCORE = 1;
+const BEST_SCORE = 99;
+const WORST_SCORE = 1;
+// Highest score gaps still read as "close" and "playable"; same values as the labels of the interface.
+const CLOSE_GAP = 6;
+const PLAYABLE_GAP = 14;
+// Smallest differences worth mentioning, used to rank what separates two cards.
+const EFFECT_UNITS = { contract: 0.02, margin: 1, trick: 0.15, petit: 0.05 };
+const HEURISTIC_REASON_LIMIT = 2;
+
+// Program players. The config levels only give the labels.
+const PROGRAM_LEVELS = {
+  beginner: { worlds: 6, maxMs: 10, randomRate: 0.35, bidWorlds: 40, bidShift: 0.04, bidNoise: 0.1 },
+  normal: { worlds: 40, maxMs: 25, randomRate: 0.04, bidWorlds: 60, bidShift: 0, bidNoise: 0.03 },
+  strong: { worlds: 200, maxMs: 120, randomRate: 0, bidWorlds: 240, bidShift: -0.02, bidNoise: 0 },
+};
+const COMPARISON_LEVEL = { worlds: 20, maxMs: 6 };
+const COMPARISON_RUNS = 20;
+
+// Success rate needed to advise each contract.
+const BID_THRESHOLDS = { petite: 0.5, garde: 0.58, gardeSans: 0.75, gardeContre: 0.85 };
+// Fitted on fully played deals: above one half, corrected rate = 0.5 + (raw - 0.5) * factor.
+const SUCCESS_SHRINK = { 3: 0.95, 4: 0.95, 5: 1.1 };
+// Program players take more risks than the coach advises, so that about one deal in five is passed out at three
+// and four players and a Garde contre stays rare.
+const PROGRAM_BID_THRESHOLDS = {
+  3: { petite: 0.39, garde: 0.56, gardeSans: 0.75, gardeContre: 0.9 },
+  4: { petite: 0.31, garde: 0.5, gardeSans: 0.75, gardeContre: 0.9 },
+  5: { petite: 0.55, garde: 0.68, gardeSans: 0.85, gardeContre: 0.97 },
+};
+const PROFILE_BID_SHIFT = { player: 0, prudent: -0.04, aggressive: 0.06, defender: -0.02 };
+// Below this static strength a program player passes without simulating.
+const CLEAR_PASS_STRENGTH = { 3: 30, 4: 27, 5: 18 };
+const ADVICE_WORLDS = 400;
+const ADVICE_MAX_MS = 110;
+const ADVICE_CACHE_LIMIT = 40;
+const RATE_STEP = 5;
+const DISCARD_MAX_MS = 110;
+const PROGRAM_DISCARD_MAX_MS = 30;
+
+const HIGH_TRUMP = 16;
+const LONG_SUIT = 5;
+const SHORT_TRUMP_SHARE = 0.25;
+const PROTECTED_PETIT_TRUMPS = 5;
+// A hand strong enough to call its own king and play alone.
+const HUGE_HAND_STRENGTH = 60;
+const BIG_TRICK_POINTS = 8;
+const ROYAL_POINTS = 3.5;
+const LOW_POINTS = 0.5;
+
+const adviceCache = new Map();
+const discardCache = new Map();
+
 function knownVoidSuits(game) {
   const voids = new Map();
   const ensure = (playerIndex) => {
@@ -139,123 +201,419 @@ function explainTrickWinner(entries, winner, game) {
   const winningEntry = getWinningEntry(entries);
   const lead = findLeadCard(entries);
   const trumps = entries.filter((entry) => entry.card.type === "trump");
-  const value = pointsOf(entries.map((entry) => entry.card));
+  const points = formatPoints(pointsOf(entries.map((entry) => entry.card)));
 
   if (!winningEntry || !lead) {
-    return `Pli de ${formatPoints(value)} point(s).`;
+    return t("coach.trick.value", { points });
   }
 
-  const winnerName = playerName(game, winner);
+  const params = {
+    player: playerName(game, winner),
+    card: cardName(winningEntry.card),
+    suit: lead.suitName,
+    points,
+  };
   if (winningEntry.card.type === "trump" && lead.type === "suit") {
-    return `${winnerName} gagne avec ${cardName(winningEntry.card)}: il coupe la couleur demandée (${lead.suitName}). Le pli vaut ${formatPoints(value)} point(s).`;
+    return t("coach.trick.cut", params);
   }
   if (winningEntry.card.type === "trump") {
-    return `${winnerName} gagne avec ${cardName(winningEntry.card)}: c'est le plus fort atout posé. Le pli vaut ${formatPoints(value)} point(s).`;
+    return t("coach.trick.highestTrump", params);
   }
   if (trumps.length === 0) {
-    return `${winnerName} gagne avec ${cardName(winningEntry.card)}: personne n'a coupé et c'est la plus forte carte en ${lead.suitName}. Le pli vaut ${formatPoints(value)} point(s).`;
+    return t("coach.trick.highestCard", params);
   }
-  return `${winnerName} gagne le pli. Le pli vaut ${formatPoints(value)} point(s).`;
+  return t("coach.trick.plain", params);
+}
+
+// "le Roi de Coeur", "la Dame de Pique", "l'Atout 5".
+function cardPhrase(card) {
+  const name = cardName(card);
+  if (card.type === "excuse" || card.type === "trump" || card.rank === "1") {
+    return t("coach.article.elided", { card: name });
+  }
+  return t(card.rank === "D" ? "coach.article.feminine" : "coach.article.masculine", { card: name });
+}
+
+// The camp of a seat as far as `viewer` may know it.
+function seatTeam(game, viewer, seat) {
+  return publicTeam(game, viewer, seat);
+}
+
+const isKnownCamp = (camp) => camp === "taker" || camp === "defense";
+
+// Rule of thumb evaluation of one card on the current trick. Each reason carries a sign: 1 in favour of the card,
+// -1 against it, 0 neutral.
+function analyzeCandidate(game, playerIndex, card) {
+  const legal = legalCardsFor(game, playerIndex).some((candidate) => candidate.id === card.id);
+  if (!legal) {
+    return {
+      card,
+      legal: false,
+      score: 0,
+      winRate: 0,
+      teamWinRate: 0,
+      averageSwing: 0,
+      averageTeamSwing: 0,
+      reasons: [t("coach.reason.illegal")],
+      headline: t("coach.headline.illegal"),
+    };
+  }
+
+  const lead = findLeadCard(game.trick);
+  const currentWinner = getWinningEntry(game.trick);
+  const myCamp = seatTeam(game, playerIndex, playerIndex);
+  const currentWinnerTeam = currentWinner ? seatTeam(game, playerIndex, currentWinner.player) : null;
+  const trickValue = pointsOf(game.trick.map((entry) => entry.card));
+  const winsNow = wouldCurrentlyWin(game, playerIndex, card);
+  const afterWinner = winnerAfterCard(game, playerIndex, card);
+  const winningTeamAfter = afterWinner ? seatTeam(game, playerIndex, afterWinner.player) : null;
+  const teamWinNow = winsNow || (isKnownCamp(myCamp) && winningTeamAfter === myCamp);
+  const allyIsWinning = Boolean(
+    currentWinner && currentWinner.player !== playerIndex && isKnownCamp(myCamp) && currentWinnerTeam === myCamp
+  );
+  const opponentIsWinning = Boolean(isKnownCamp(myCamp) && isKnownCamp(currentWinnerTeam) && currentWinnerTeam !== myCamp);
+  const cuttersAfter = lead?.type === "suit" ? knownCuttersAfter(game, playerIndex, lead.suit) : [];
+  const allyCutters = cuttersAfter.filter((index) => isKnownCamp(myCamp) && seatTeam(game, playerIndex, index) === myCamp);
+  const opponentCutters = cuttersAfter.filter((index) => {
+    const camp = seatTeam(game, playerIndex, index);
+    return isKnownCamp(myCamp) && isKnownCamp(camp) && camp !== myCamp;
+  });
+  const swing = trickValue + card.points;
+  const teamWinRate = teamWinNow ? 1 : 0;
+  const attackedDefense = myCamp === "defense" && currentWinnerTeam === "taker";
+  const reasons = [];
+  const note = (sign, key, params) => reasons.push({ sign, text: t(`coach.reason.${key}`, params) });
+  let score = 45 + (winsNow ? 25 : 0) + teamWinRate * 14;
+  const averageSwing = winsNow ? swing : -swing * 0.5;
+  const averageTeamSwing = teamWinNow ? swing : -swing * 0.5;
+  score += Math.max(-10, Math.min(12, averageSwing * 1.2));
+  score += Math.max(-10, Math.min(14, averageTeamSwing * 1.2));
+
+  if (!lead) {
+    note(0, "lead");
+    if (card.type === "trump" && card.strength >= HIGH_TRUMP) {
+      score += 5;
+      note(1, "bigTrumpLead");
+    }
+  }
+
+  if (lead?.type === "suit" && card.type === "suit" && card.suit === lead.suit) {
+    note(0, "follow", { suit: lead.suitName });
+    if (!winsNow && card.points <= LOW_POINTS) {
+      score += 8;
+      note(1, "lowFollow");
+    }
+  }
+
+  if (lead?.type === "suit" && card.type === "trump") {
+    const bestTrump = highestTrumpInTrick(game.trick);
+    if (card.strength > bestTrump) {
+      score += 7;
+      note(1, "cut");
+    }
+    const lowestWinningTrump = legalCardsFor(game, playerIndex)
+      .filter((candidate) => candidate.type === "trump" && candidate.strength > bestTrump)
+      .sort((a, b) => a.strength - b.strength)[0];
+    if (lowestWinningTrump && lowestWinningTrump.id === card.id) {
+      score += 10;
+      note(1, "smallestCut");
+    }
+  }
+
+  if (lead?.type === "trump" && card.type === "trump") {
+    if (card.strength > highestTrumpInTrick(game.trick)) {
+      score += 8;
+      note(1, "overtrump");
+    } else {
+      note(0, "underTrump");
+    }
+  }
+
+  if (allyIsWinning && teamWinNow) {
+    if (card.points >= ROYAL_POINTS) {
+      score += 18;
+      note(1, "loadAlly", { player: playerName(game, currentWinner.player) });
+    } else if (!winsNow) {
+      score += 5;
+      note(1, "followAlly");
+    }
+  }
+
+  if (opponentIsWinning) {
+    const camp = strategicTeamLabel(currentWinnerTeam);
+    if (teamWinNow) {
+      score += attackedDefense ? 14 : 10;
+      note(1, "takeBack", { camp });
+    } else if (card.points >= ROYAL_POINTS) {
+      score -= attackedDefense ? 16 : 12;
+      note(-1, "giftRoyal", { camp });
+    } else if (card.points <= LOW_POINTS) {
+      score += 6;
+      note(1, "limitLoss");
+    }
+  }
+
+  if (lead?.type === "suit" && allyCutters.length > 0 && card.type === "trump" && card.strength >= 14 && !winsNow) {
+    score -= 8;
+    note(-1, "allyVoid", { player: playerName(game, allyCutters[0]), suit: lead.suitName });
+  }
+
+  if (lead?.type === "suit" && opponentCutters.length > 0 && card.points >= ROYAL_POINTS && !winsNow) {
+    score -= 8;
+    note(-1, "opponentVoid", { player: playerName(game, opponentCutters[0]), suit: lead.suitName });
+  }
+
+  if (card.bout) {
+    if (teamWinNow && teamWinRate >= 0.65) {
+      score += 4;
+      note(1, "boutSafe");
+    } else {
+      score -= 18;
+      note(-1, "boutUnsafe");
+    }
+  }
+
+  if (card.points >= ROYAL_POINTS && !teamWinNow) {
+    score -= 13;
+    note(-1, "royalRisk");
+  }
+
+  if (teamWinNow && swing >= BIG_TRICK_POINTS) {
+    score += 10;
+    note(1, "bigTrick");
+  }
+
+  if (card.type === "excuse") {
+    score -= game.trick.length <= 1 ? 8 : 2;
+    note(0, "excuse");
+  }
+
+  if (reasons.length === 0) {
+    note(0, "none");
+  }
+
+  return {
+    card,
+    legal: true,
+    score: Math.max(WORST_SCORE, Math.min(BEST_SCORE, Math.round(score))),
+    rawScore: Math.round(score),
+    winRate: winsNow ? 1 : 0,
+    teamWinRate,
+    averageSwing,
+    averageTeamSwing,
+    reasons,
+    headline: buildHeadline(card, winsNow, teamWinNow, averageTeamSwing),
+    currentWinner: currentWinner?.player,
+    currentWinnerTeam,
+    winningTeamAfter,
+    winsNow,
+    teamWinNow,
+  };
+}
+
+function buildHeadline(card, winsNow, teamWinNow, averageTeamSwing) {
+  const key =
+    teamWinNow && !winsNow
+      ? "helps"
+      : winsNow
+        ? "takes"
+        : averageTeamSwing > 2.5
+          ? "gains"
+          : card.bout
+            ? "careful"
+            : "playable";
+  return t(`coach.headline.${key}`, { card: cardName(card) });
+}
+
+// Analyses of every playable card, best first. With samples === 0 only the rules of thumb are used; otherwise the
+// whole deal is simulated on the information available to the seat.
+function bestAnalysis(game, playerIndex, samples = 80, options = {}) {
+  const legal = legalCardsFor(game, playerIndex);
+  // Lesson positions are not full deals: they cannot be played to the end.
+  if (samples !== 0 && game.kind !== "scenario") {
+    return simulatedAnalyses(game, playerIndex, options);
+  }
+  const analyses = legal.map((card) => analyzeCandidate(game, playerIndex, card));
+  if (game.kind === "scenario") {
+    rankLessonCards(analyses);
+  }
+  return analyses
+    .sort((a, b) => b.score - a.score)
+    .map((analysis) => ({ ...analysis, reasons: analysis.reasons.map((reason) => reason.text) }));
+}
+
+// In a lesson the best card gets the top score, and a trump higher than needed to take the trick costs points.
+function rankLessonCards(analyses) {
+  const winningTrumps = analyses.filter((item) => item.winsNow && item.card.type === "trump");
+  const smallest = Math.min(...winningTrumps.map((item) => item.card.strength));
+  for (const analysis of winningTrumps) {
+    analysis.rawScore -= analysis.card.strength - smallest;
+  }
+  const best = Math.max(...analyses.map((item) => item.rawScore));
+  for (const analysis of analyses) {
+    analysis.score = Math.max(WORST_SCORE, BEST_SCORE - (best - analysis.rawScore));
+  }
+}
+
+function simulatedAnalyses(game, playerIndex, options) {
+  const result = TarotEngine.analyze(TarotEngine.buildView(game, playerIndex), {
+    worlds: options.worlds ?? COACH_WORLDS,
+    maxMs: options.maxMs ?? (options.seed === undefined ? COACH_MAX_MS : SEEDED_MAX_MS),
+    seed: options.seed,
+  });
+  const top = Math.max(...result.cards.map((item) => item.utility));
+  const analyses = result.cards.map((item) => {
+    const base = analyzeCandidate(game, playerIndex, cardById(item.cardId));
+    const regret = top - item.utility;
+    const noise = Math.max(EQUIVALENCE_FLOOR, EQUIVALENCE_SIGMAS * item.standardError);
+    const score = Math.round(BEST_SCORE - REGRET_TO_SCORE * Math.max(0, regret - noise));
+    return {
+      ...base,
+      score: Math.max(WORST_SCORE, Math.min(BEST_SCORE, score)),
+      winRate: item.selfRate,
+      teamWinRate: item.trickRate,
+      averageSwing: item.selfSwing,
+      averageTeamSwing: item.trickSwing,
+      contractRate: item.contractRate,
+      expectedMargin: item.margin,
+      petitRate: item.petitRate,
+      regret,
+      equivalent: regret <= noise,
+      worlds: result.worlds,
+    };
+  });
+  analyses.sort(
+    (a, b) =>
+      b.score - a.score || a.regret - b.regret || a.card.points - b.card.points || a.card.strength - b.card.strength
+  );
+  return analyses.map((analysis, index) => explainAnalysis(analyses, analysis, index));
+}
+
+const percent = (rate) => Math.round(rate * 100);
+
+function marginPhrase(margin) {
+  const points = Math.round(margin);
+  if (points === 0) {
+    return t("coach.margin.even");
+  }
+  return t(points > 0 ? "coach.margin.ahead" : "coach.margin.behind", { count: Math.abs(points) });
+}
+
+// The largest difference with `other` that goes the way of the verdict.
+function mainEffect(analysis, other, direction) {
+  const effects = [
+    { key: "contract", value: analysis.contractRate, reference: other.contractRate, shown: percent },
+    { key: "margin", value: analysis.expectedMargin, reference: other.expectedMargin, shown: Math.round },
+    { key: "trick", value: analysis.teamWinRate, reference: other.teamWinRate, shown: percent },
+  ];
+  if (analysis.petitRate !== null && other.petitRate !== null) {
+    effects.push({ key: "petit", value: analysis.petitRate, reference: other.petitRate, shown: percent });
+  }
+  return effects
+    .filter((effect) => (effect.shown(effect.value) - effect.shown(effect.reference)) * direction > 0)
+    .map((effect) => ({ ...effect, size: Math.abs(effect.value - effect.reference) / EFFECT_UNITS[effect.key] }))
+    .sort((a, b) => b.size - a.size)[0];
+}
+
+function simulationReason(analyses, analysis, index) {
+  if (analyses.length === 1) {
+    return t("coach.simulation.only");
+  }
+  const isBest = index === 0;
+  const other = analyses[isBest ? 1 : 0];
+  const params = { other: cardPhrase(other.card) };
+  if (isBest && other.equivalent) {
+    return t("coach.simulation.tiedBest", params);
+  }
+  if (!isBest && analysis.equivalent) {
+    return t("coach.simulation.tied", params);
+  }
+
+  const effect = mainEffect(analysis, other, isBest ? 1 : -1);
+  if (!effect) {
+    return t(isBest ? "coach.simulation.overallBest" : "coach.simulation.overall", params);
+  }
+  const shown = (value) => (effect.key === "margin" ? marginPhrase(value) : percent(value));
+  return t(`coach.simulation.${effect.key}`, {
+    ...params,
+    value: shown(effect.value),
+    reference: shown(effect.reference),
+  });
+}
+
+function explainAnalysis(analyses, analysis, index) {
+  const direction = analysis.equivalent ? 1 : -1;
+  const reasons = [simulationReason(analyses, analysis, index)].concat(
+    analysis.reasons
+      .filter((reason) => reason.sign === direction)
+      .slice(0, HEURISTIC_REASON_LIMIT)
+      .map((reason) => reason.text)
+  );
+  const gap = analyses[0].score - analysis.score;
+  const key =
+    index === 0 ? "best" : analysis.equivalent ? "tied" : gap <= CLOSE_GAP ? "close" : gap <= PLAYABLE_GAP ? "weaker" : "costly";
+  return { ...analysis, reasons, headline: t(`coach.verdict.${key}`, { card: cardName(analysis.card) }) };
+}
+
+function programLevel(id = state.settings.opponentLevel) {
+  return PROGRAM_LEVELS[id] || PROGRAM_LEVELS.normal;
 }
 
 function chooseOpponentCard(game, playerIndex, options = {}) {
-  const hand = game.players[playerIndex].hand;
-  const legal = getLegalCards(hand, game.trick);
+  const legal = legalCardsFor(game, playerIndex);
+  if (legal.length <= 1) {
+    return legal[0];
+  }
+  if (options.samples === 0) {
+    return chooseHeuristicCard(game, playerIndex, legal, options);
+  }
+
+  const level = programLevel(options.level);
+  const result = TarotEngine.analyze(TarotEngine.buildView(game, playerIndex), {
+    worlds: options.worlds ?? level.worlds,
+    maxMs: options.maxMs ?? level.maxMs,
+    seed: options.seed,
+  });
+  const ranked = [...result.cards].sort((a, b) => b.utility - a.utility);
+  const careless = Math.random() < (options.randomness ?? level.randomRate);
+  const pick = careless ? Math.floor(Math.random() * Math.ceil(ranked.length / 2)) : 0;
+  return legal.find((card) => card.id === ranked[pick].cardId) || legal[0];
+}
+
+// Quick choice by the rules of thumb, without any simulation.
+function chooseHeuristicCard(game, playerIndex, legal, options) {
   const level = OPPONENT_LEVELS[options.level] || opponentLevel();
-  const analyses = legal.map((card) =>
-    analyzeCandidate(game, playerIndex, card, options.samples ?? level.samples, {
-      perfectKnowledge: options.perfectKnowledge ?? false,
-    })
-  );
+  const analyses = legal.map((card) => analyzeCandidate(game, playerIndex, card));
   adjustAnalysisForProfile(game, playerIndex, analyses);
   analyses.sort((a, b) => b.score - a.score);
 
-  const randomness = options.randomness ?? level.randomness;
-  if (Math.random() < randomness && analyses.length > 1) {
-    const topCount = level === OPPONENT_LEVELS.beginner ? 5 : 3;
-    const top = analyses.slice(0, Math.min(topCount, analyses.length));
+  if (Math.random() < (options.randomness ?? level.randomness) && analyses.length > 1) {
+    const top = analyses.slice(0, 3);
     return top[Math.floor(Math.random() * top.length)].card;
   }
-
   return analyses[0]?.card || legal[0];
 }
 
 function adjustAnalysisForProfile(game, playerIndex, analyses) {
-  const player = game.players[playerIndex];
-  const profile = player.profile || OPPONENT_PROFILES[0];
-  const currentWinner = getWinningEntry(game.trick);
-  const playerTeamName = playerTeam(game, playerIndex);
-  const currentWinnerTeam = currentWinner ? playerTeam(game, currentWinner.player) : null;
-  const allyIsWinning = Boolean(
-    currentWinner && currentWinner.player !== playerIndex && currentWinnerTeam === playerTeamName
-  );
-  const opponentIsWinning = Boolean(currentWinner && currentWinnerTeam && currentWinnerTeam !== playerTeamName);
-  const lead = findLeadCard(game.trick);
-  const cuttersAfter = lead?.type === "suit" ? knownCuttersAfter(game, playerIndex, lead.suit) : [];
-  const allyCanCutAfter = cuttersAfter.some((index) => playerTeam(game, index) === playerTeamName);
-  const opponentCanCutAfter = cuttersAfter.some((index) => playerTeam(game, index) !== playerTeamName);
+  const profile = game.players[playerIndex].profile || OPPONENT_PROFILES[0];
+  const myCamp = seatTeam(game, playerIndex, playerIndex);
 
   for (const analysis of analyses) {
-    const teamWinRate = analysis.teamWinRate ?? analysis.winRate;
-
-    if (profile.id === "aggressive") {
-      analysis.score += Math.round(analysis.winRate * 7);
-      if (analysis.card.type === "trump" && analysis.card.strength >= 15) {
-        analysis.score += 3;
-      }
+    if (profile.id === "aggressive" && analysis.card.type === "trump" && analysis.card.strength >= 15) {
+      analysis.score += 3;
     }
-
-    if (profile.id === "prudent") {
-      if (analysis.card.bout && teamWinRate < 0.75) {
-        analysis.score -= 10;
-      }
-      if (analysis.winRate < 0.3 && analysis.card.points <= 0.5) {
-        analysis.score += 5;
-      }
+    if (profile.id === "prudent" && analysis.card.bout && analysis.teamWinRate < 0.75) {
+      analysis.score -= 10;
     }
-
-    if (allyIsWinning && analysis.teamWinNow) {
-      if (analysis.card.points >= 3.5) {
-        analysis.score += playerTeamName === "defense" ? 12 : 8;
-      }
-      if (analysis.card.type === "trump" && analysis.card.strength >= 15 && !analysis.winsNow) {
-        analysis.score -= 9;
-      }
+    if (
+      profile.id === "defender" &&
+      myCamp === "defense" &&
+      analysis.currentWinnerTeam === "taker" &&
+      analysis.teamWinNow
+    ) {
+      analysis.score += 7;
     }
-
-    if (opponentIsWinning) {
-      if (analysis.teamWinNow || teamWinRate > 0.5) {
-        analysis.score += playerTeamName === "defense" && currentWinnerTeam === "taker" ? 12 : 8;
-      }
-      if (!analysis.teamWinNow && analysis.card.points >= 3.5 && teamWinRate < 0.45) {
-        analysis.score -= playerTeamName === "defense" && currentWinnerTeam === "taker" ? 14 : 10;
-      }
-      if (!analysis.teamWinNow && analysis.card.points <= 0.5) {
-        analysis.score += 4;
-      }
-    }
-
-    if (allyCanCutAfter && analysis.card.type === "trump" && analysis.card.strength >= 14 && !analysis.winsNow) {
-      analysis.score -= 7;
-    }
-
-    if (opponentCanCutAfter && analysis.card.points >= 3.5 && !analysis.winsNow) {
-      analysis.score -= 8;
-    }
-
-    if (profile.id === "defender" && player.team === "defense") {
-      if (currentWinnerTeam === "taker" && teamWinRate > 0.45) {
-        analysis.score += 7;
-      }
-      if (currentWinnerTeam === "defense" && analysis.card.points >= 3.5 && teamWinRate >= 0.45) {
-        analysis.score += 5;
-      }
-      if (currentWinnerTeam !== "defense" && analysis.card.points >= 3.5 && teamWinRate < 0.45) {
-        analysis.score -= 8;
-      }
-    }
-
-    analysis.score = Math.max(1, Math.min(99, analysis.score));
+    analysis.score = Math.max(WORST_SCORE, Math.min(BEST_SCORE, analysis.score));
   }
 }
 
@@ -267,6 +625,15 @@ function knownCardIdsForSimulation(game, playerIndex) {
 
   for (const entry of allSeenEntries(game)) {
     ids.add(entry.card.id);
+  }
+
+  for (const card of game.shownDiscard || []) {
+    ids.add(card.id);
+  }
+  for (const handful of game.handfuls || []) {
+    for (const id of handful.cards || []) {
+      ids.add(id);
+    }
   }
 
   if (playerIndex === game.taker) {
@@ -284,289 +651,6 @@ function knownCardIdsForSimulation(game, playerIndex) {
   return ids;
 }
 
-function createImperfectSimulation(game, playerIndex) {
-  const simulation = cloneGame(game);
-  const knownIds = knownCardIdsForSimulation(game, playerIndex);
-  const unknownPool = shuffle(
-    CARD_LIBRARY.filter((card) => !knownIds.has(card.id)).map(cloneCard)
-  );
-
-  for (let index = 0; index < simulation.players.length; index += 1) {
-    if (index === playerIndex) {
-      simulation.players[index].hand = simulation.players[index].hand.map(cloneCard);
-      continue;
-    }
-
-    const hiddenCount = game.players[index].hand.length;
-    simulation.players[index].hand = sortHand(unknownPool.splice(0, hiddenCount));
-  }
-
-  return simulation;
-}
-
-function simulateCandidate(game, playerIndex, candidate, samples, options = {}) {
-  let wins = 0;
-  let teamWins = 0;
-  let pointSwing = 0;
-  let teamPointSwing = 0;
-
-  for (let sample = 0; sample < samples; sample += 1) {
-    const simulation = options.perfectKnowledge
-      ? cloneGame(game)
-      : createImperfectSimulation(game, playerIndex);
-    const playerHand = simulation.players[playerIndex].hand;
-    removeCardFromHand(playerHand, candidate.id);
-    simulation.trick.push({ player: playerIndex, card: cloneCard(candidate) });
-
-    let cursor = nextPlayer(playerIndex, simulation.players.length);
-    while (simulation.trick.length < simulation.players.length) {
-      const choice = chooseOpponentCard(simulation, cursor, {
-        randomness: 0.42,
-        samples: 0,
-        perfectKnowledge: false,
-      });
-      removeCardFromHand(simulation.players[cursor].hand, choice.id);
-      simulation.trick.push({ player: cursor, card: choice });
-      cursor = nextPlayer(cursor, simulation.players.length);
-    }
-
-    const winner = getWinningEntry(simulation.trick)?.player;
-    const trickPoints = pointsOf(simulation.trick.map((entry) => entry.card));
-    const playerTeamName = playerTeam(simulation, playerIndex);
-    const winnerTeam = winner === undefined ? "undecided" : playerTeam(simulation, winner);
-    if (winner === playerIndex) {
-      wins += 1;
-      pointSwing += trickPoints;
-    } else {
-      pointSwing -= trickPoints * 0.6;
-    }
-    if (playerTeamName !== "undecided" && winnerTeam === playerTeamName) {
-      teamWins += 1;
-      teamPointSwing += trickPoints;
-    } else {
-      teamPointSwing -= trickPoints * 0.6;
-    }
-  }
-
-  const immediateValue = pointsOf([...game.trick.map((entry) => entry.card), candidate]);
-  const teamWinNow = wouldTeamWinAfter(game, playerIndex, candidate);
-
-  return {
-    winRate: samples > 0 ? wins / samples : wouldCurrentlyWin(game, playerIndex, candidate) ? 1 : 0,
-    teamWinRate: samples > 0 ? teamWins / samples : teamWinNow ? 1 : 0,
-    averageSwing: samples > 0 ? pointSwing / samples : 0,
-    averageTeamSwing: samples > 0 ? teamPointSwing / samples : teamWinNow ? immediateValue : -immediateValue * 0.5,
-  };
-}
-
-function analyzeCandidate(game, playerIndex, card, samples = 60, options = {}) {
-  const legal = isLegalCard(card, game.players[playerIndex].hand, game.trick);
-  const lead = findLeadCard(game.trick);
-  const currentWinner = getWinningEntry(game.trick);
-  const playerTeamName = playerTeam(game, playerIndex);
-  const currentWinnerTeam = currentWinner ? playerTeam(game, currentWinner.player) : null;
-  const trickValue = pointsOf(game.trick.map((entry) => entry.card));
-  const winsNow = wouldCurrentlyWin(game, playerIndex, card);
-  const afterWinner = winnerAfterCard(game, playerIndex, card);
-  const winningTeamAfter = afterWinner ? playerTeam(game, afterWinner.player) : null;
-  const teamWinNow = playerTeamName !== "undecided" && winningTeamAfter === playerTeamName;
-  const allyCurrentlyWinning = Boolean(
-    currentWinner && currentWinner.player !== playerIndex && currentWinnerTeam === playerTeamName
-  );
-  const opponentCurrentlyWinning = Boolean(
-    currentWinner && currentWinnerTeam && currentWinnerTeam !== playerTeamName
-  );
-  const cuttersAfter = lead?.type === "suit" ? knownCuttersAfter(game, playerIndex, lead.suit) : [];
-  const allyCuttersAfter = cuttersAfter.filter((index) => playerTeam(game, index) === playerTeamName);
-  const opponentCuttersAfter = cuttersAfter.filter((index) => playerTeam(game, index) !== playerTeamName);
-  const simulation = legal && samples > 0 ? simulateCandidate(game, playerIndex, card, samples, options) : {
-    winRate: winsNow ? 1 : 0,
-    teamWinRate: teamWinNow ? 1 : 0,
-    averageSwing: winsNow ? trickValue + card.points : -(trickValue + card.points) * 0.5,
-    averageTeamSwing: teamWinNow ? trickValue + card.points : -(trickValue + card.points) * 0.5,
-  };
-  const reasons = [];
-  let score = 45;
-
-  if (!legal) {
-    return {
-      card,
-      legal: false,
-      score: 0,
-      winRate: 0,
-      averageSwing: 0,
-      reasons: ["Cette carte ne respecte pas la couleur ou la surcoupe obligatoire."],
-      headline: "Carte non jouable",
-    };
-  }
-
-  const teamWinRate = simulation.teamWinRate ?? simulation.winRate;
-  const averageTeamSwing = simulation.averageTeamSwing ?? simulation.averageSwing;
-
-  score += simulation.winRate * 25;
-  score += teamWinRate * 14;
-  score += Math.max(-10, Math.min(12, simulation.averageSwing * 1.2));
-  score += Math.max(-10, Math.min(14, averageTeamSwing * 1.2));
-
-  if (!lead) {
-    reasons.push("Vous entamez: la carte choisie fixe la couleur ou le rythme du pli.");
-    if (card.type === "trump" && card.strength >= 16) {
-      score += 5;
-      reasons.push("Un gros atout peut prendre le contrôle, mais il engage une ressource forte.");
-    }
-  }
-
-  if (lead?.type === "suit" && card.type === "suit" && card.suit === lead.suit) {
-    reasons.push(`Vous fournissez ${lead.suitName}, ce qui respecte la demande.`);
-    if (!winsNow && card.points <= 0.5) {
-      score += 8;
-      reasons.push("Vous limitez les points donnés en jouant une petite carte.");
-    }
-  }
-
-  if (lead?.type === "suit" && card.type === "trump") {
-    const bestTrump = highestTrumpInTrick(game.trick);
-    if (card.strength > bestTrump) {
-      score += 7;
-      reasons.push("Vous coupez et prenez provisoirement le pli.");
-    }
-    const legalTrumps = getLegalCards(game.players[playerIndex].hand, game.trick).filter(
-      (candidate) => candidate.type === "trump"
-    );
-    const lowestWinningTrump = legalTrumps
-      .filter((candidate) => candidate.strength > bestTrump)
-      .sort((a, b) => a.strength - b.strength)[0];
-    if (lowestWinningTrump && lowestWinningTrump.id === card.id) {
-      score += 10;
-      reasons.push("C'est le plus petit atout suffisant: vous gardez les gros atouts.");
-    }
-  }
-
-  if (lead?.type === "trump" && card.type === "trump") {
-    const bestTrump = highestTrumpInTrick(game.trick);
-    if (card.strength > bestTrump) {
-      score += 8;
-      reasons.push("Vous surcoupez, donc vous respectez la contrainte de monter a l'atout.");
-    } else {
-      reasons.push("Vous jouez atout sans reprendre la main.");
-    }
-  }
-
-  if (allyCurrentlyWinning && teamWinNow) {
-    if (card.points >= 3.5) {
-      score += 18;
-      reasons.push(
-        `${playerName(game, currentWinner.player)} tient déjà le pli pour votre camp: charger cette tête peut rapporter sans rendre la main.`
-      );
-    } else if (!winsNow) {
-      score += 5;
-      reasons.push("Votre allié tient le pli: vous pouvez l'accompagner sans dépenser une carte forte.");
-    }
-  }
-
-  if (opponentCurrentlyWinning) {
-    const opponentCamp = strategicTeamLabel(currentWinnerTeam);
-    if (teamWinNow) {
-      score += playerTeamName === "defense" && currentWinnerTeam === "taker" ? 14 : 10;
-      reasons.push(`Vous reprenez le pli au ${opponentCamp}, ce qui protège les points de votre camp.`);
-    } else if (card.points >= 3.5) {
-      score -= playerTeamName === "defense" && currentWinnerTeam === "taker" ? 16 : 12;
-      reasons.push(`Le ${opponentCamp} tient le pli: donner une tête ici est dangereux.`);
-    } else if (card.points <= 0.5) {
-      score += 6;
-      reasons.push("Le camp adverse tient le pli: vous limitez les points abandonnes.");
-    }
-  }
-
-  if (lead?.type === "suit" && allyCuttersAfter.length > 0 && card.type === "trump" && card.strength >= 14 && !winsNow) {
-    score -= 8;
-    reasons.push(
-      `${playerName(game, allyCuttersAfter[0])} est renonce connu en ${lead.suitName}: gardez ce gros atout si votre allié peut couper derrière.`
-    );
-  }
-
-  if (lead?.type === "suit" && opponentCuttersAfter.length > 0 && card.points >= 3.5 && !winsNow) {
-    score -= 8;
-    reasons.push(
-      `${playerName(game, opponentCuttersAfter[0])} est renonce connu en ${lead.suitName}: cette tête peut être coupée par le camp adverse.`
-    );
-  }
-
-  if (card.bout) {
-    const isProtectedWin = teamWinNow && teamWinRate >= 0.65;
-    if (isProtectedWin) {
-      score += 4;
-      reasons.push("Le bout est engage dans une situation ou il a de bonnes chances de rester dans votre camp.");
-    } else {
-      score -= 18;
-      reasons.push("Un bout joué sans sécurité est très coûteux si le pli échappe ensuite.");
-    }
-  }
-
-  if (card.points >= 3.5 && !teamWinNow && teamWinRate < 0.45) {
-    score -= 13;
-    reasons.push("Cette tête risque d'offrir beaucoup de points au camp adverse sans garantir le pli.");
-  }
-
-  if (teamWinNow && trickValue + card.points >= 8) {
-    score += 10;
-    reasons.push("Le pli contient déjà beaucoup de points: le garder dans votre camp a une vraie valeur.");
-  }
-
-  if (card.type === "excuse") {
-    score -= game.trick.length <= 1 ? 8 : 2;
-    reasons.push("L'Excuse sauve un bout, mais elle ne prend pas la main dans ce prototype.");
-  }
-
-  if (reasons.length === 0) {
-    reasons.push("Carte jouable, mais sans avantage strategique net dans cette position.");
-  }
-
-  const headline = buildHeadline(card, winsNow, simulation.winRate, simulation.averageSwing, teamWinNow, teamWinRate, averageTeamSwing);
-
-  return {
-    card,
-    legal: true,
-    score: Math.max(1, Math.min(99, Math.round(score))),
-    winRate: simulation.winRate,
-    teamWinRate,
-    averageSwing: simulation.averageSwing,
-    averageTeamSwing,
-    reasons,
-    headline,
-    currentWinner: currentWinner?.player,
-    currentWinnerTeam,
-    winningTeamAfter,
-    winsNow,
-    teamWinNow,
-  };
-}
-
-function buildHeadline(card, winsNow, winRate, averageSwing, teamWinNow = winsNow, teamWinRate = winRate, averageTeamSwing = averageSwing) {
-  if (teamWinNow && !winsNow && teamWinRate >= 0.65) {
-    return `${cardName(card)} aide votre camp a tenir`;
-  }
-  if (winsNow && winRate >= 0.65) {
-    return `${cardName(card)} prend souvent le pli`;
-  }
-  if (averageTeamSwing > 2.5) {
-    return `${cardName(card)} cree un bon gain de points`;
-  }
-  if (card.bout) {
-    return `${cardName(card)} demande de la prudence`;
-  }
-  if (teamWinRate < 0.25) {
-    return `${cardName(card)} sert surtout a limiter la perte`;
-  }
-  return `${cardName(card)} reste jouable`;
-}
-
-function bestAnalysis(game, playerIndex, samples = 80, options = {}) {
-  return getLegalCards(game.players[playerIndex].hand, game.trick)
-    .map((card) => analyzeCandidate(game, playerIndex, card, samples, options))
-    .sort((a, b) => b.score - a.score);
-}
-
 function evaluateHandForBid(hand) {
   const trumps = hand.filter((card) => card.type === "trump");
   const bouts = hand.filter((card) => card.bout).length;
@@ -582,115 +666,210 @@ function evaluateHandForBid(hand) {
   return trumps.length * 2.1 + highTrumps * 3.1 + bouts * 6.5 + kings * 3.2 + queens * 1.4 + longSuitBonus - lowCards * 0.25;
 }
 
+// Stable number built from a text, so that the same hand always gets the same simulated advice.
+function textSeed(text) {
+  let hash = 2166136261;
+  for (let index = 0; index < text.length; index += 1) {
+    hash = Math.imul(hash ^ text.charCodeAt(index), 16777619);
+  }
+  return hash >>> 0;
+}
+
+function calibratedSuccess(raw, playerCount) {
+  return raw <= 0.5 ? raw : Math.min(1, 0.5 + (raw - 0.5) * (SUCCESS_SHRINK[playerCount] || 1));
+}
+
+function calibratedEstimates(estimates, playerCount) {
+  return Object.fromEntries(
+    Object.entries(estimates).map(([id, estimate]) => [
+      id,
+      { success: calibratedSuccess(estimate.success, playerCount), value: estimate.value },
+    ])
+  );
+}
+
+// Highest contract whose success rate is high enough. The two contracts without the dog must also pay more.
+function contractForEstimates(estimates, thresholds = BID_THRESHOLDS, shift = 0) {
+  const reaches = (id) => estimates[id].success >= thresholds[id] - shift;
+  if (reaches("gardeContre") && estimates.gardeContre.value > estimates.gardeSans.value) {
+    return "gardeContre";
+  }
+  if (reaches("gardeSans") && estimates.gardeSans.value > estimates.garde.value) {
+    return "gardeSans";
+  }
+  if (reaches("garde")) {
+    return "garde";
+  }
+  return reaches("petite") ? "petite" : PASS_BID;
+}
+
+function estimatesFor(game, playerIndex, options) {
+  const playerCount = game.players.length;
+  const hand = game.players[playerIndex].hand;
+  const raw = TarotEngine.estimateContracts(
+    hand.map((card) => card.id),
+    {
+      ...options,
+      playerCount,
+      seat: playerIndex,
+      first: game.leader ?? 0,
+      calledCard: playerCount === CALLING_PLAYER_COUNT ? chooseCallFromHand(hand, callableCards(game, playerIndex)).cardId : null,
+    }
+  );
+  return calibratedEstimates(raw, playerCount);
+}
+
 function chooseOpponentBid(game, playerIndex) {
   if (game.testDeal === "dog-easter-egg" && playerIndex !== 0) {
     return PASS_BID;
   }
 
-  const profile = game.players[playerIndex].profile;
-  const strength = evaluateHandForBid(game.players[playerIndex].hand) * profile.risk * opponentLevel().bidFactor;
-  const options = nextContractOptions(game.bidding.highestContractId);
-  let desired = PASS_BID;
-
-  if (strength >= 31) {
-    desired = "gardeContre";
-  } else if (strength >= 27) {
-    desired = "gardeSans";
-  } else if (strength >= 22) {
-    desired = "garde";
-  } else if (strength >= 17) {
-    desired = "petite";
+  const player = game.players[playerIndex];
+  if (evaluateHandForBid(player.hand) < CLEAR_PASS_STRENGTH[game.players.length]) {
+    return PASS_BID;
   }
 
-  if (desired === PASS_BID || !options.includes(desired)) {
-    const fallback = [...options].reverse().find((contractId) => contractRank(contractId) <= contractRank(desired));
-    return fallback || PASS_BID;
-  }
-
-  return desired;
+  const level = programLevel();
+  const playerCount = game.players.length;
+  const estimates = estimatesFor(game, playerIndex, { worlds: level.bidWorlds, maxMs: ADVICE_MAX_MS });
+  const shift =
+    (PROFILE_BID_SHIFT[player.profile?.id] || 0) +
+    level.bidShift +
+    (Math.random() - 0.5) * level.bidNoise;
+  const desired = contractForEstimates(estimates, PROGRAM_BID_THRESHOLDS[playerCount], shift);
+  return nextContractOptions(game.bidding.highestContractId).includes(desired) ? desired : PASS_BID;
 }
 
-function desiredBidForStrength(strength) {
-  if (strength >= 31) {
-    return "gardeContre";
+function handWeakness(hand, playerCount) {
+  const trumps = hand.filter((card) => card.type === "trump");
+  if (!hand.some((card) => card.bout)) {
+    return t("coach.bid.noBout");
   }
-  if (strength >= 27) {
-    return "gardeSans";
+  if (trumps.length < hand.length * SHORT_TRUMP_SHARE) {
+    return t("coach.bid.fewTrumps");
   }
-  if (strength >= 22) {
-    return "garde";
+  if (hand.some((card) => card.id === "trump-1") && trumps.length < PROTECTED_PETIT_TRUMPS) {
+    return t("coach.bid.exposedPetit");
   }
-  if (strength >= 17) {
-    return "petite";
+  const holds = (suit, rank) => hand.some((card) => card.id === `${suit.id}-${rank}`);
+  const bare = SUITS.find((suit) => holds(suit, "D") && !holds(suit, "R"));
+  if (bare) {
+    return t("coach.bid.bareQueen", { suit: bare.name });
   }
-  return PASS_BID;
+  const loose = SUITS.find(
+    (suit) => hand.filter((card) => card.suit === suit.id).length >= LONG_SUIT && !holds(suit, "R")
+  );
+  return loose ? t("coach.bid.looseSuit", { suit: loose.name }) : null;
 }
 
+function biddingReasons(game, hand, advice) {
+  const bouts = hand.filter((card) => card.bout).length;
+  const trumps = hand.filter((card) => card.type === "trump");
+  const high = trumps.filter((card) => card.strength >= HIGH_TRUMP).length;
+  const quoted = advice.recommended === PASS_BID ? "petite" : advice.recommended;
+  const rate = Math.round((advice.estimates[quoted].success * 100) / RATE_STEP) * RATE_STEP;
+  const reasons = [
+    t("coach.bid.success", { contract: CONTRACTS[quoted].name, rate }),
+    t(bouts ? "coach.bid.bouts" : "coach.bid.noBoutTarget", { count: bouts, target: targetForBouts(bouts) }),
+    t("coach.bid.trumps", { count: trumps.length, high, strength: HIGH_TRUMP }),
+  ];
+  const weakness = handWeakness(hand, game.players.length);
+  if (weakness) {
+    reasons.push(weakness);
+  }
+  if (advice.recommended === PASS_BID && advice.desired !== PASS_BID) {
+    reasons.push(t("coach.bid.outbid"));
+  }
+  return reasons;
+}
+
+// Called at every render: the simulation is kept for each hand and auction state.
 function biddingAdvice(game, playerIndex = 0) {
   const hand = game.players[playerIndex].hand;
-  const trumps = hand.filter((card) => card.type === "trump");
-  const bouts = hand.filter((card) => card.bout).length;
-  const kings = hand.filter((card) => card.rank === "R").length;
-  const queens = hand.filter((card) => card.rank === "D").length;
-  const highTrumps = trumps.filter((card) => card.strength >= 16).length;
-  const lowCards = hand.filter((card) => card.type === "suit" && card.points === 0.5).length;
-  const suitCounts = SUITS.map((suit) => ({
-    suit,
-    count: hand.filter((card) => card.suit === suit.id).length,
-  })).sort((a, b) => b.count - a.count);
-  const longestSuit = suitCounts[0];
-  const strength = evaluateHandForBid(hand);
-  const desired = desiredBidForStrength(strength);
+  const key = [
+    game.players.length,
+    playerIndex,
+    game.leader,
+    game.bidding.highestContractId,
+    ...hand.map((card) => card.id),
+  ].join("|");
+  const cached = adviceCache.get(key);
+  if (cached) {
+    return cached;
+  }
+
+  const estimates = estimatesFor(game, playerIndex, {
+    worlds: ADVICE_WORLDS,
+    maxMs: ADVICE_MAX_MS,
+    seed: textSeed(key.replace(`|${game.bidding.highestContractId}|`, "|")),
+  });
+  const desired = contractForEstimates(estimates);
   const options = nextContractOptions(game.bidding.highestContractId);
-  let recommended = PASS_BID;
-
-  if (desired !== PASS_BID) {
-    recommended = options.includes(desired)
-      ? desired
-      : [...options].reverse().find((contractId) => contractRank(contractId) <= contractRank(desired)) || PASS_BID;
-  }
-
-  const reasons = [];
-  if (bouts > 0) {
-    reasons.push(`${bouts} bout${bouts > 1 ? "s" : ""}: gros levier pour abaisser l'objectif de points.`);
-  }
-  if (trumps.length >= 7) {
-    reasons.push(`${trumps.length} atouts: bonne capacité à contrôler les plis.`);
-  } else if (trumps.length <= 4) {
-    reasons.push(`${trumps.length} atouts seulement: prudence, le contrôle sera limité.`);
-  }
-  if (highTrumps > 0) {
-    reasons.push(`${highTrumps} gros atout${highTrumps > 1 ? "s" : ""} utile${highTrumps > 1 ? "s" : ""} pour reprendre la main.`);
-  }
-  if (kings > 0) {
-    reasons.push(`${kings} roi${kings > 1 ? "s" : ""}: points solides à protéger ou valoriser.`);
-  }
-  if (queens >= 2) {
-    reasons.push(`${queens} dames: potentiel de points, mais elles restent exposées sans tenue.`);
-  }
-  if (longestSuit?.count >= 5) {
-    reasons.push(`Longue à ${longestSuit.suit.name}: ${longestSuit.count} cartes, utile pour construire un plan.`);
-  }
-  if (lowCards >= 7) {
-    reasons.push(`${lowCards} petites cartes: le chien peut aider à nettoyer la main.`);
-  }
-  if (recommended === PASS_BID && strength < 17) {
-    reasons.push("La main paraît trop courte pour ouvrir sans chien connu.");
-  } else if (recommended === PASS_BID) {
-    reasons.push("L'enchère actuelle est au-dessus de la force estimée de la main.");
-  }
-
-  return {
-    strength,
+  const advice = {
+    strength: evaluateHandForBid(hand),
     desired,
-    recommended,
+    recommended: options.includes(desired) ? desired : PASS_BID,
     options,
-    reasons: reasons.slice(0, 5),
-    stats: { trumps: trumps.length, bouts, kings, highTrumps },
+    estimates,
+    stats: {
+      trumps: hand.filter((card) => card.type === "trump").length,
+      bouts: hand.filter((card) => card.bout).length,
+      kings: hand.filter((card) => card.rank === "R").length,
+      highTrumps: hand.filter((card) => card.type === "trump" && card.strength >= HIGH_TRUMP).length,
+    },
   };
+  advice.reasons = biddingReasons(game, hand, advice);
+
+  if (adviceCache.size >= ADVICE_CACHE_LIMIT) {
+    adviceCache.delete(adviceCache.keys().next().value);
+  }
+  adviceCache.set(key, advice);
+  return advice;
 }
 
-function chooseDiscardCards(hand, count = 6) {
+// Which card to call, from the hand of the caller only.
+function chooseCallFromHand(hand, callable) {
+  const huge = evaluateHandForBid(hand) >= HUGE_HAND_STRENGTH;
+  const options = callable.map((cardId) => {
+    const card = cardById(cardId);
+    const suit = hand.filter((item) => item.suit === card.suit);
+    const held = suit.some((item) => item.id === cardId);
+    const backing = suit.some((item) => item.strength === card.strength - 1);
+    let score;
+    if (held) {
+      // Calling one's own card means playing alone.
+      score = huge ? 1 : -100 + suit.length;
+    } else {
+      score = 2 + (backing ? 4 : 0) + Math.min(suit.length, 4) - (suit.length === 0 ? 2 : 0);
+    }
+    return { cardId, card, held, backing, length: suit.length, score };
+  });
+  return options.reduce((best, option) => (option.score > best.score ? option : best));
+}
+
+function chooseOpponentCall(game, seat) {
+  return chooseCallFromHand(game.players[seat].hand, callableCards(game, seat)).cardId;
+}
+
+function suggestedCall(game) {
+  const seat = game.taker ?? 0;
+  const choice = chooseCallFromHand(game.players[seat].hand, callableCards(game, seat));
+  const params = { card: cardPhrase(choice.card), suit: choice.card.suitName, count: choice.length };
+  const reasons = [];
+  if (choice.held) {
+    reasons.push(t("coach.call.alone", params));
+  } else {
+    if (choice.backing) {
+      reasons.push(t("coach.call.backing", params));
+    }
+    reasons.push(t(choice.length ? "coach.call.length" : "coach.call.void", params));
+    reasons.push(t("coach.call.partner", params));
+  }
+  return { cardId: choice.cardId, reasons };
+}
+
+// Static discard, used when the table situation is unknown.
+function heuristicDiscardCards(hand, count = 6) {
   const legal = discardableCards(hand, count);
   const suitCounts = SUITS.reduce((counts, suit) => {
     counts[suit.id] = hand.filter((card) => card.type === "suit" && card.suit === suit.id).length;
@@ -739,11 +918,124 @@ function chooseDiscardCards(hand, count = 6) {
     .slice(0, count);
 }
 
+// `context` is { game, seat } or { playerCount, seat, first, calledCard }. Without it the static choice is used.
+function chooseDiscardCards(hand, count = 6, context = null) {
+  if (!context) {
+    return heuristicDiscardCards(hand, count);
+  }
+
+  const { game } = context;
+  const playerCount = context.playerCount ?? game?.players.length ?? state.settings.playerCount;
+  const calledCard = context.calledCard ?? game?.calledCard;
+  const seat = context.seat ?? game?.taker ?? 0;
+  // The advice to the user may take longer than a program player.
+  const forUser = seat === 0 && !game?.simulation;
+  const plan = TarotEngine.planDiscard(
+    {
+      hand: hand.map((card) => card.id),
+      size: count,
+      playerCount,
+      seat,
+      first: context.first ?? game?.leader ?? 0,
+      calledCard: typeof calledCard === "string" ? calledCard : calledCard?.id,
+    },
+    { maxMs: forUser ? DISCARD_MAX_MS : PROGRAM_DISCARD_MAX_MS, seed: context.seed }
+  );
+  if (plan.discard.length !== count) {
+    return heuristicDiscardCards(hand, count);
+  }
+  return plan.discard.map((cardId) => hand.find((card) => card.id === cardId));
+}
+
 function suggestedDiscardCards(game) {
   if (!game || game.phase !== "discard" || game.taker !== 0) {
     return [];
   }
-  return chooseDiscardCards(game.players[0].hand, game.dogSize || 6);
+  const hand = game.players[0].hand;
+  const count = game.dogSize || 6;
+  const key = [game.players.length, game.calledCard?.id, game.leader, ...hand.map((card) => card.id)].join("|");
+  if (!discardCache.has(key)) {
+    discardCache.clear();
+    const chosen = chooseDiscardCards(hand, count, { game, seat: 0, seed: textSeed(key) });
+    discardCache.set(key, chosen.map((card) => card.id));
+  }
+  return discardCache.get(key).map((cardId) => hand.find((card) => card.id === cardId));
+}
+
+// ---- the same deal played by the program, to compare with the result of the user ----
+
+// Rebuilds the deal up to the first card, with the same contract and taker.
+function comparisonDeal(game) {
+  const deal = createNewGame(game.kind, game.players.length, {
+    dealer: game.initialDeal.dealer,
+    initialDeal: game.initialDeal,
+  });
+  deal.taker = game.taker;
+  deal.contract = game.contract;
+  deal.players.forEach((player, index) => {
+    Object.assign(player, { team: index === game.taker ? "taker" : "defense" });
+  });
+  // The discard of another taker is kept; the program makes its own call and discard in place of the user.
+  const keptDiscard = game.taker !== 0 && game.contract.dogMode === "take" && game.discard?.length > 0;
+  deal.simulation = !keptDiscard;
+
+  if (game.players.length === CALLING_PLAYER_COUNT) {
+    deal.phase = "call";
+    const called = game.taker !== 0 && game.calledCard ? game.calledCard.id : chooseOpponentCall(deal, game.taker);
+    applyCall(deal, called);
+  } else {
+    prepareGameAfterBidding(deal);
+  }
+
+  if (keptDiscard) {
+    deal.players[deal.taker].hand = sortHand([...deal.players[deal.taker].hand, ...deal.dog]);
+    deal.dog = [];
+    applyDiscard(deal, game.discard.map((card) => card.id));
+    deal.phase = "playing";
+    deal.simulation = true;
+  }
+  return deal;
+}
+
+function playComparisonDeal(game) {
+  const deal = comparisonDeal(game);
+  while (deal.phase === "playing") {
+    if (deal.trickComplete) {
+      resolveTrick(deal);
+      continue;
+    }
+    const seat = deal.currentPlayer;
+    const card = chooseOpponentCard(deal, seat, { ...COMPARISON_LEVEL, randomness: 0 });
+    if (!card || !playCard(deal, seat, card.id)) {
+      break;
+    }
+  }
+  return playerFinalScore(deal, 0);
+}
+
+// One step plays one full deal; the interface calls step() until it returns false.
+function createCoachComparison(game, { runs = COMPARISON_RUNS } = {}) {
+  const scores = [];
+  const userScore = playerFinalScore(game, 0);
+  return {
+    step() {
+      if (scores.length < runs) {
+        scores.push(playComparisonDeal(game));
+      }
+      return scores.length < runs;
+    },
+    result() {
+      const played = scores.length;
+      return {
+        runs: played,
+        userScore,
+        mean: played ? scores.reduce((sum, score) => sum + score, 0) / played : 0,
+        min: played ? Math.min(...scores) : 0,
+        max: played ? Math.max(...scores) : 0,
+        contractId: game.contract.id,
+      };
+    },
+  };
 }
 
 function discardableCards(hand, count = 6) {

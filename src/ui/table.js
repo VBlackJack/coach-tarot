@@ -28,11 +28,11 @@ function handRuleHint(game) {
   }
 
   const hand = game.players[0].hand;
-  const legalCards = getLegalCards(hand, game.trick);
+  const legalCards = legalCardsFor(game, 0);
   const lead = findLeadCard(game.trick);
   const blocked = hand.find((card) => !legalCards.some((legal) => legal.id === card.id));
   if (blocked) {
-    return illegalReason(blocked, hand, game.trick);
+    return illegalReasonFor(game, 0, blocked);
   }
   if (!lead) {
     return "Vous entamez: choisissez la couleur ou l'atout qui prépare le mieux la suite.";
@@ -71,8 +71,29 @@ function turnContext(game) {
   if (game.phase === "passedOut") {
     return {
       tone: "neutral",
-      title: "Donne passée",
-      detail: "Tous les joueurs ont passé.",
+      title: t("game.ui.passedOutTitle"),
+      detail: t("game.ui.passedOutDetail"),
+    };
+  }
+  if (game.phase === "cancelled") {
+    return {
+      tone: "neutral",
+      title: t("game.ui.cancelledTitle"),
+      detail: t("game.ui.cancelledDetail", { player: playerName(game, game.cancelled.player) }),
+    };
+  }
+  if (game.phase === "call") {
+    return {
+      tone: game.taker === 0 ? "your-turn" : "waiting",
+      title: t("game.ui.callTitle"),
+      detail: game.taker === 0 ? t("game.call.prompt") : t("game.ui.callWaiting"),
+    };
+  }
+  if (game.phase === "reveal") {
+    return {
+      tone: "your-turn",
+      title: t("game.ui.revealTitle"),
+      detail: t("game.ui.revealDetail", { player: playerName(game, game.taker) }),
     };
   }
   if (game.phase === "ended") {
@@ -132,7 +153,7 @@ function renderTurnBanner(game) {
 }
 
 function currentActionContext(game) {
-  if (!game || game.phase === "ended" || game.phase === "passedOut") {
+  if (!game || FINISHED_PHASES.includes(game.phase)) {
     return null;
   }
   if (game.phase === "bidding" && game.bidding.currentPlayer === 0) {
@@ -164,15 +185,13 @@ function currentActionContext(game) {
       },
     };
   }
-  if (game.phase === "playing" && game.trickNumber === 1 && game.trick.length === 0) {
-    const userHandful = detectHandfuls([game.players[0]], game.playerCount)[0];
-    if (userHandful && !game.players[0].announcedHandful) {
-      return {
-        title: "À faire maintenant",
-        detail: `Votre main permet une ${userHandful.level}. Annoncez-la avant de jouer la première carte.`,
-        action: { label: "Annoncer", name: "announce-handful" },
-      };
-    }
+  const userHandful = availableHandful(game, 0);
+  if (userHandful) {
+    return {
+      title: "À faire maintenant",
+      detail: `Votre main permet une ${userHandful.level}. Annoncez-la avant de jouer la première carte.`,
+      action: { label: "Annoncer", name: "announce-handful" },
+    };
   }
   if (game.phase === "playing" && game.currentPlayer === 0 && !game.trickComplete) {
     const detail = game.inspectedIllegalCard
@@ -545,7 +564,7 @@ function renderHand(game, options = {}) {
   const isDiscard = game.phase === "discard" && game.taker === 0;
   const requiredDiscard = game.dogSize || 6;
   const legalCards = new Set(
-    (isDiscard ? discardableCards(hand, requiredDiscard) : getLegalCards(hand, game.trick)).map((card) => card.id)
+    (isDiscard ? discardableCards(hand, requiredDiscard) : legalCardsFor(game, 0)).map((card) => card.id)
   );
   const discardSuggestion = isDiscard ? suggestedDiscardCards(game) : [];
   const discardSuggestionIds = new Set(discardSuggestion.map((card) => card.id));
@@ -566,8 +585,8 @@ function renderHand(game, options = {}) {
     help = `Sélectionnez ${requiredDiscard} cartes pour l'écart.`;
   } else if (game.phase === "bidding") {
     help = "Votre main sert à choisir votre enchère.";
-  } else if (game.phase === "passedOut") {
-    help = "La donne est passée.";
+  } else if (game.phase === "passedOut" || game.phase === "cancelled" || game.phase === "call" || game.phase === "reveal") {
+    help = turnContext(game).detail;
   } else if (game.phase === "dog") {
     help = "Prenez le chien ou changez de contrat avant de jouer.";
   } else if (game.phase === "ended") {
@@ -624,7 +643,7 @@ function renderHand(game, options = {}) {
                               : cardName(card)
                             : isDiscard
                               ? "Carte protégée pour l'écart."
-                              : illegalReason(card, hand, game.trick),
+                              : illegalReasonFor(game, 0, card),
                         })
                       )
                       .join("")}
@@ -644,15 +663,63 @@ function renderGamePhasePanel(game) {
     return "";
   }
 
-  if (game.phase === "passedOut") {
+  if (game.phase === "passedOut" || game.phase === "cancelled") {
+    const context = turnContext(game);
+    const cards = game.phase === "cancelled" ? game.players[game.cancelled.player].hand : [];
     return `
       <section class="panel phase-panel phase-panel-ended">
         <div class="panel-header">
           <div>
-            <h2>Donne passée</h2>
-            <p>Tous les joueurs ont passé. Relancez une donne pour continuer.</p>
+            <h2>${escapeHtml(context.title)}</h2>
+            <p>${escapeHtml(context.detail)}</p>
           </div>
-          <button class="primary-button" data-action="restart">Nouvelle donne</button>
+          <button class="primary-button" data-action="next-deal">${escapeHtml(t("game.ui.nextDeal"))}</button>
+        </div>
+        ${
+          cards.length > 0
+            ? `<div class="panel-body"><div class="dog-cards">${cards.map((card) => renderMiniCard(card)).join("")}</div></div>`
+            : ""
+        }
+      </section>
+    `;
+  }
+
+  if (game.phase === "call") {
+    const context = turnContext(game);
+    const callable = game.taker === 0 ? callableCards(game, 0) : [];
+    return `
+      <section class="panel phase-panel phase-panel-dog">
+        <div class="panel-header">
+          <div>
+            <h2>${escapeHtml(context.title)}</h2>
+            <p>${escapeHtml(context.detail)}</p>
+          </div>
+        </div>
+        <div class="panel-body">
+          ${callable
+            .map(
+              (cardId) =>
+                `<button class="chip-button" data-action="call-card" data-card-id="${escapeHtml(cardId)}">${escapeHtml(cardName(cardById(cardId)))}</button>`
+            )
+            .join(" ")}
+        </div>
+      </section>
+    `;
+  }
+
+  if (game.phase === "reveal") {
+    const context = turnContext(game);
+    return `
+      <section class="panel phase-panel phase-panel-dog">
+        <div class="panel-header">
+          <div>
+            <h2>${escapeHtml(context.title)}</h2>
+            <p>${escapeHtml(context.detail)}</p>
+          </div>
+          <button class="primary-button" data-action="continue-reveal">${escapeHtml(t("game.ui.continueDeal"))}</button>
+        </div>
+        <div class="panel-body">
+          <div class="dog-cards">${game.revealedDog.map((card) => renderMiniCard(card)).join("")}</div>
         </div>
       </section>
     `;
@@ -695,21 +762,19 @@ function renderGamePhasePanel(game) {
     `;
   }
 
-  if (game.phase === "playing" && game.trickNumber === 1 && game.trick.length === 0) {
-    const userHandful = detectHandfuls([game.players[0]], game.playerCount)[0];
-    if (userHandful && !game.players[0].announcedHandful) {
-      return `
-        <section class="panel phase-panel phase-panel-handful">
-          <div class="panel-header">
-            <div>
-              <h2>Annonce possible</h2>
-              <p>Votre main permet une ${escapeHtml(userHandful.level)}.</p>
-            </div>
-            <button class="primary-button" data-action="announce-handful">Annoncer</button>
+  const userHandful = availableHandful(game, 0);
+  if (userHandful) {
+    return `
+      <section class="panel phase-panel phase-panel-handful">
+        <div class="panel-header">
+          <div>
+            <h2>Annonce possible</h2>
+            <p>Votre main permet une ${escapeHtml(userHandful.level)}.</p>
           </div>
-        </section>
-      `;
-    }
+          <button class="primary-button" data-action="announce-handful">Annoncer</button>
+        </div>
+      </section>
+    `;
   }
 
   return "";
@@ -724,7 +789,8 @@ function renderGameMode(mode) {
   const target = targetForBouts(bouts);
   const contractName = game.contract?.name || "Enchères";
   const phasePanel = renderGamePhasePanel(game);
-  const showPhasePanelInCenter = game.phase === "ended" || gameNeedsActionPanel(game);
+  const showPhasePanelInCenter =
+    [...FINISHED_PHASES, "call", "reveal"].includes(game.phase) || gameNeedsActionPanel(game);
   const centerPhasePanel = showPhasePanelInCenter ? phasePanel : "";
   const sidePhasePanel = showPhasePanelInCenter ? "" : phasePanel;
   const nowPanel = renderNowPanel(game);
@@ -764,4 +830,8 @@ registerActions({
   "take-dog": () => takeDog(),
   "place-bid": (element) => placeBid(element.dataset.contract),
   "announce-handful": () => announceHandful(0),
+  "call-card": (element) => callCard(element.dataset.cardId),
+  "continue-reveal": () => continueAfterReveal(),
+  "next-deal": () => startNextDeal(),
+  "replay-deal": () => replayDeal(),
 });

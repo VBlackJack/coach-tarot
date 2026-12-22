@@ -17,14 +17,14 @@
 "use strict";
 
 function gameNeedsActionPanel(game) {
-  if (!game || game.phase === "ended" || game.phase === "passedOut") {
+  if (!game || FINISHED_PHASES.includes(game.phase)) {
     return false;
   }
   if (game.phase === "bidding") {
     return game.bidding.currentPlayer === 0;
   }
-  if (game.phase === "playing" && game.trickNumber === 1 && game.trick.length === 0) {
-    return Boolean(detectHandfuls([game.players[0]], game.playerCount)[0] && !game.players[0].announcedHandful);
+  if (availableHandful(game, 0)) {
+    return true;
   }
   return false;
 }

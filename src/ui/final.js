@@ -256,7 +256,10 @@ function renderFinalSummary(game) {
           <h2>Bilan de partie</h2>
           <p>${escapeHtml(userWon ? "Votre camp gagne la donne." : "Votre camp perd la donne.")}</p>
         </div>
-        <button class="primary-button" data-action="restart">Nouvelle donne</button>
+        <div class="top-actions">
+          <button class="primary-button" data-action="next-deal">${escapeHtml(t("game.ui.nextDeal"))}</button>
+          <button class="ghost-button" data-action="replay-deal">${escapeHtml(t("game.ui.replayDeal"))}</button>
+        </div>
       </div>
       <div class="panel-body">
         <div class="final-hero ${escapeHtml(final.winnerTeam)}">

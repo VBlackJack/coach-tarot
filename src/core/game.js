@@ -29,7 +29,7 @@ function dogSizeForCount(playerCount) {
 }
 
 function playerName(game, playerIndex) {
-  return game?.players?.[playerIndex]?.name || playerNamesForCount(game?.playerCount || 4)[playerIndex] || PLAYER_NAMES[playerIndex] || `J${playerIndex + 1}`;
+  return game?.players?.[playerIndex]?.name || playerNamesForCount(game?.playerCount || 4)[playerIndex] || PLAYER_NAMES[playerIndex] || t("game.seat.fallback", { number: playerIndex + 1 });
 }
 
 function seatPosition(game, playerIndex) {
@@ -37,17 +37,17 @@ function seatPosition(game, playerIndex) {
 }
 
 function roleLabel(game, playerIndex) {
-  const player = game.players[playerIndex];
-  if (!player || player.team === "undecided") {
-    return "Enchères";
+  const team = game.players[playerIndex] ? publicTeam(game, 0, playerIndex) : "undecided";
+  if (team === "undecided") {
+    return t("game.role.bidding");
   }
   if (playerIndex === game.taker) {
-    return "Preneur";
+    return t("game.role.taker");
   }
-  if (player.team === "taker") {
-    return "Partenaire";
+  if (team === "taker") {
+    return t("game.role.partner");
   }
-  return "Défense";
+  return team === "defense" ? t("game.role.defense") : t("game.role.unknown");
 }
 
 function trickOrder(game) {
@@ -64,6 +64,7 @@ function createPlayer(name, index, taker = 0) {
     won: [],
     tricks: 0,
     points: 0,
+    pointsAdjustment: 0,
     announcedHandful: false,
   };
 }
@@ -83,38 +84,33 @@ function removeCardFromPile(player, cardId) {
   return card;
 }
 
-function giveCardsToPlayer(game, playerIndex, cards, source = "cartes") {
+function giveCardsToPlayer(game, playerIndex, cards) {
   for (const card of cards) {
     addCardToPile(game.players[playerIndex], card);
   }
-  game.log?.unshift(`${playerName(game, playerIndex)} ajoute ${cards.length} ${source} a son score.`);
+  game.log?.unshift(t("game.dog.cards", { player: playerName(game, playerIndex), count: cards.length }));
 }
 
+// The dog cards go between player packets, so never first nor last card of the deck.
 function dogInsertionSlots(packetCount, dogSize) {
   const availableSlots = Array.from({ length: Math.max(0, packetCount - 1) }, (_, index) => index + 1);
   return shuffle(availableSlots).slice(0, dogSize).sort((a, b) => a - b);
 }
 
-function dealCardsWithDog(players, deck, playerCount, dogSize) {
+function dealCardsWithDog(players, deck, playerCount, dogSize, firstSeat) {
   const handSize = (CARD_LIBRARY.length - dogSize) / playerCount;
-  const packetsPerPlayer = handSize / 3;
-  const packetCount = packetsPerPlayer * playerCount;
+  const packetSize = DEAL_PACKET_SIZES[playerCount];
+  const packetCount = (handSize / packetSize) * playerCount;
   const dogSlots = dogInsertionSlots(packetCount, dogSize);
   const dog = [];
-  let packetIndex = 0;
-  let dogSlotIndex = 0;
 
-  for (let round = 0; round < packetsPerPlayer; round += 1) {
-    for (let player = 0; player < playerCount; player += 1) {
-      for (let offset = 0; offset < 3; offset += 1) {
-        players[player].hand.push(deck.pop());
-      }
-      packetIndex += 1;
-
-      if (dogSlotIndex < dogSlots.length && dogSlots[dogSlotIndex] === packetIndex) {
-        dog.push(deck.pop());
-        dogSlotIndex += 1;
-      }
+  for (let packet = 0; packet < packetCount; packet += 1) {
+    const seat = (firstSeat + packet) % playerCount;
+    for (let offset = 0; offset < packetSize; offset += 1) {
+      players[seat].hand.push(deck.pop());
+    }
+    if (dogSlots[dog.length] === packet + 1) {
+      dog.push(deck.pop());
     }
   }
 
@@ -129,46 +125,57 @@ function dealCardsWithDog(players, deck, playerCount, dogSize) {
   };
 }
 
-function createNewGame(kind, playerCount = state.settings.playerCount) {
-  const deck = shuffle(CARD_LIBRARY.map(cloneCard));
-  const taker = null;
-  const contract = null;
-  const names = playerNamesForCount(playerCount);
+function createBiddingState(playerCount, dealer) {
+  const firstPlayer = nextPlayer(dealer, playerCount);
+  return {
+    currentPlayer: firstPlayer,
+    firstPlayer,
+    passed: Array(playerCount).fill(false),
+    spoken: Array(playerCount).fill(false),
+    highestBidder: null,
+    highestContractId: null,
+    history: [],
+    turnsSinceBid: 0,
+  };
+}
+
+// Common shape of a deal before the auction.
+function createDealState(kind, players, dog, dealer) {
+  const playerCount = players.length;
   const dogSize = dogSizeForCount(playerCount);
-  const players = names.map((name, index) => createPlayer(name, index, taker));
-  const deal = dealCardsWithDog(players, deck, playerCount, dogSize);
-
-  for (const player of players) {
-    player.hand = sortHand(player.hand);
-  }
-
-  const leader = Math.floor(Math.random() * playerCount);
-  const potentialHandfuls = detectHandfuls(players, playerCount);
-  const game = {
+  const leader = nextPlayer(dealer, playerCount);
+  return {
     id: state.gameSequence += 1,
     kind,
     playerCount,
     dogSize,
-    totalTricks: deal.handSize,
+    totalTricks: (CARD_LIBRARY.length - dogSize) / playerCount,
     players,
-    dog: deal.dog,
-    dogConstitution: deal.dogConstitution,
+    dog,
     discard: [],
     selectedDiscard: [],
-    taker,
-    contract,
-    bidding: {
-      currentPlayer: 0,
-      passed: Array(playerCount).fill(false),
-      highestBidder: null,
-      highestContractId: null,
-      history: [],
-      turnsSinceBid: 0,
-    },
+    revealedDog: [],
+    shownDiscard: [],
+    taker: null,
+    contract: null,
+    dealer,
+    bidding: createBiddingState(playerCount, dealer),
+    calledCard: null,
+    calledPlayer: null,
+    partnerRevealed: false,
+    cancelled: null,
     pendingExcuseCompensations: [],
     handfuls: [],
-    potentialHandfuls,
+    potentialHandfuls: detectHandfuls(players, playerCount),
     petitAuBout: null,
+    slam: null,
+    initialDeal: {
+      dealer,
+      hands: players.map((player) => player.hand.map((card) => card.id)),
+      dog: dog.map((card) => card.id),
+    },
+    replay: false,
+    simulation: false,
     leader,
     currentPlayer: leader,
     trick: [],
@@ -180,10 +187,7 @@ function createNewGame(kind, playerCount = state.settings.playerCount) {
     pendingUserReview: null,
     trickNumber: 1,
     phase: "bidding",
-    log: [
-      `Chien constitué pendant la donne: ${dogSize} carte${dogSize > 1 ? "s" : ""}.`,
-      `Nouvelle donne à ${playerCount} joueurs. ${playerName({ players }, leader)} entamera le premier pli après les enchères.`,
-    ],
+    log: [],
     hint: null,
     hintSelectedId: null,
     hintTitle: null,
@@ -193,16 +197,60 @@ function createNewGame(kind, playerCount = state.settings.playerCount) {
     beginnerDeal: false,
     finalScore: null,
   };
+}
 
+// A lone Petit without the Excuse cancels the deal before the auction.
+function cancelDealOnPetitSec(game) {
+  const seat = game.players.findIndex((player) => isPetitSec(player.hand));
+  if (seat === -1) {
+    return;
+  }
+  game.phase = "cancelled";
+  game.cancelled = { reason: "petitSec", player: seat };
+  game.feedback = t("game.deal.petitSec", { player: playerName(game, seat) });
+  game.log.unshift(game.feedback);
+}
+
+// options.dealer defaults to the last seat; options.initialDeal replays exact cards.
+function createNewGame(kind, playerCount = state.settings.playerCount, options = {}) {
+  const initialDeal = options.initialDeal || null;
+  const dealer = options.dealer ?? initialDeal?.dealer ?? playerCount - 1;
+  const dogSize = dogSizeForCount(playerCount);
+  const players = playerNamesForCount(playerCount).map((name, index) => createPlayer(name, index, null));
+  let dog;
+  let dogConstitution;
+
+  if (initialDeal) {
+    players.forEach((player, index) => {
+      player.hand = initialDeal.hands[index].map(cardById);
+    });
+    dog = initialDeal.dog.map(cardById);
+    const packetCount = ((CARD_LIBRARY.length - dogSize) / playerCount / DEAL_PACKET_SIZES[playerCount]) * playerCount;
+    dogConstitution = { dogSize, packetCount, slots: dogInsertionSlots(packetCount, dogSize) };
+  } else {
+    const deck = shuffle(CARD_LIBRARY.map(cloneCard));
+    ({ dog, dogConstitution } = dealCardsWithDog(players, deck, playerCount, dogSize, nextPlayer(dealer, playerCount)));
+  }
+
+  for (const player of players) {
+    player.hand = sortHand(player.hand);
+  }
+
+  const game = createDealState(kind, players, dog, dealer);
+  game.dogConstitution = dogConstitution;
+  game.log = [
+    t("game.deal.dogBuilt", { count: dogSize }),
+    t("game.deal.started", { count: playerCount, player: playerName(game, game.leader) }),
+  ];
+  cancelDealOnPetitSec(game);
   return game;
 }
 
 function createDogTestGame(kind, playerCount = state.settings.playerCount) {
-  const taker = null;
   const names = playerNamesForCount(playerCount);
   const dogSize = dogSizeForCount(playerCount);
   const handSize = (CARD_LIBRARY.length - dogSize) / playerCount;
-  const players = names.map((name, index) => createPlayer(name, index, taker));
+  const players = names.map((name, index) => createPlayer(name, index, null));
   const used = new Set();
   const takeCards = (ids, count = ids.length) => {
     const cards = [];
@@ -217,8 +265,8 @@ function createDogTestGame(kind, playerCount = state.settings.playerCount) {
   };
   const trumpIds = [
     "trump-21",
-    "trump-1",
-    "excuse",
+    PETIT_ID,
+    EXCUSE_ID,
     ...Array.from({ length: 19 }, (_, index) => `trump-${20 - index}`),
   ];
   const courtIds = ["R", "D", "C", "V"].flatMap((rank) => SUITS.map((suit) => `${suit.id}-${rank}`));
@@ -243,64 +291,16 @@ function createDogTestGame(kind, playerCount = state.settings.playerCount) {
     players[playerIndex].hand = sortHand(remaining.splice(0, handSize));
   }
 
-  const packetCount = (handSize / 3) * playerCount;
-  const dogSlots = Array.from({ length: dogSize }, (_, index) => Math.min(packetCount - 1, 1 + index * 2));
-  const leader = 0;
-  const game = {
-    id: state.gameSequence += 1,
-    kind,
-    testDeal: "dog-easter-egg",
-    playerCount,
+  const packetCount = (handSize / DEAL_PACKET_SIZES[playerCount]) * playerCount;
+  const game = createDealState(kind, players, dog, playerCount - 1);
+  game.testDeal = "dog-easter-egg";
+  game.dogConstitution = {
     dogSize,
-    totalTricks: handSize,
-    players,
-    dog,
-    dogConstitution: {
-      dogSize,
-      packetCount,
-      slots: dogSlots,
-    },
-    discard: [],
-    selectedDiscard: [],
-    taker,
-    contract: null,
-    bidding: {
-      currentPlayer: 0,
-      passed: Array(playerCount).fill(false),
-      highestBidder: null,
-      highestContractId: null,
-      history: [],
-      turnsSinceBid: 0,
-    },
-    pendingExcuseCompensations: [],
-    handfuls: [],
-    potentialHandfuls: detectHandfuls(players, playerCount),
-    petitAuBout: null,
-    leader,
-    currentPlayer: leader,
-    trick: [],
-    trickComplete: false,
-    playedCards: [],
-    trickReviews: [],
-    replayReviewIndex: 0,
-    replayStep: null,
-    pendingUserReview: null,
-    trickNumber: 1,
-    phase: "bidding",
-    log: [
-      "Easter egg chien: main de test et adversaires verrouillés sur passe.",
-      `Chien constitué pendant la donne: ${dogSize} carte${dogSize > 1 ? "s" : ""}.`,
-    ],
-    hint: null,
-    hintSelectedId: null,
-    hintTitle: null,
-    feedback: "Donne de test chien activée: annonce Petite ou Garde, les adversaires passeront.",
-    lastUserFeedback: null,
-    inspectedIllegalCard: null,
-    beginnerDeal: false,
-    finalScore: null,
+    packetCount,
+    slots: Array.from({ length: dogSize }, (_, index) => Math.min(packetCount - 1, 1 + index * 2)),
   };
-
+  game.log = [t("game.deal.dogTestLog"), t("game.deal.dogBuilt", { count: dogSize })];
+  game.feedback = t("game.deal.dogTestFeedback");
   return game;
 }
 
@@ -322,6 +322,7 @@ function createScenarioGame(index) {
     discard: [],
     selectedDiscard: [],
     taker: 0,
+    dealer: PLAYER_NAMES.length - 1,
     contract: CONTRACTS.petite,
     pendingExcuseCompensations: [],
     handfuls: [],
@@ -365,15 +366,63 @@ function removeCardFromHand(hand, cardId) {
   return hand.splice(index, 1)[0];
 }
 
+function applyHandful(game, handful) {
+  game.players[handful.player].announcedHandful = true;
+  game.handfuls.push(handful);
+  game.log.unshift(
+    t("game.handful.announced", {
+      player: playerName(game, handful.player),
+      level: handful.level,
+      bonus: handful.bonus,
+    })
+  );
+}
+
+// The window is the seat's own first turn, before its first card.
+function availableHandful(game, seat) {
+  const player = game?.players?.[seat];
+  if (
+    !player ||
+    player.announcedHandful ||
+    game.phase !== "playing" ||
+    game.trickNumber !== 1 ||
+    game.trickComplete ||
+    game.currentPlayer !== seat ||
+    game.trick.some((entry) => entry.player === seat)
+  ) {
+    return null;
+  }
+  const handful = detectHandfuls([player], game.players.length)[0];
+  return handful ? { ...handful, player: seat } : null;
+}
+
+function announceHandful(playerIndex) {
+  const game = getCurrentGame();
+  const handful = availableHandful(game, playerIndex);
+  if (!handful) {
+    return;
+  }
+
+  applyHandful(game, handful);
+  saveProgress();
+  render();
+}
+
 function playCard(game, playerIndex, cardId) {
   if (game.trickComplete) {
     return false;
   }
 
   const player = game.players[playerIndex];
-  const pendingCard = player.hand.find((item) => item.id === cardId);
-  if (!pendingCard || !isLegalCard(pendingCard, player.hand, game.trick)) {
+  if (!legalCardsFor(game, playerIndex).some((card) => card.id === cardId)) {
     return false;
+  }
+
+  if (playerIndex !== 0 || game.simulation) {
+    const handful = availableHandful(game, playerIndex);
+    if (handful) {
+      applyHandful(game, handful);
+    }
   }
 
   const card = removeCardFromHand(player.hand, cardId);
@@ -383,9 +432,16 @@ function playCard(game, playerIndex, cardId) {
 
   game.trick.push({ player: playerIndex, card });
   game.playedCards.push({ player: playerIndex, card: cloneCard(card), trickNumber: game.trickNumber });
-  game.log.unshift(`${player.name} joue ${cardName(card)}.`);
   game.lastPlay = { player: playerIndex, card: cloneCard(card), trickNumber: game.trickNumber };
-  game.feedback = `${player.name} joue ${cardName(card)}.`;
+  game.feedback = t("game.play.played", { player: player.name, card: cardName(card) });
+  game.log.unshift(game.feedback);
+
+  if (game.calledCard?.id === card.id && !game.partnerRevealed) {
+    game.partnerRevealed = true;
+    if (playerIndex !== game.taker) {
+      game.log.unshift(t("game.call.revealed", { player: player.name }));
+    }
+  }
 
   if (game.trick.length === 1 && card.type !== "excuse") {
     game.leader = playerIndex;
@@ -393,7 +449,7 @@ function playCard(game, playerIndex, cardId) {
 
   if (game.trick.length === game.players.length) {
     game.trickComplete = true;
-    game.currentPlayer = getWinningEntry(game.trick)?.player ?? game.leader;
+    game.currentPlayer = trickWinner(game)?.player ?? game.leader;
   } else {
     game.currentPlayer = nextPlayer(playerIndex, game.players.length);
   }
@@ -402,59 +458,54 @@ function playCard(game, playerIndex, cardId) {
 }
 
 function assignTrickCards(game, winner) {
+  const isLastTrick = game.trickNumber === totalTricksOf(game);
+  const winnerTeam = playerTeam(game, winner);
+
   for (const entry of game.trick) {
-    if (entry.card.type === "excuse" && entry.player !== winner) {
-      addCardToPile(game.players[entry.player], entry.card);
-      game.pendingExcuseCompensations.push({ from: entry.player, to: winner });
-      game.log.unshift(`L'Excuse reste a ${playerName(game, entry.player)}.`);
+    if (entry.card.type !== "excuse" || entry.player === winner) {
+      addCardToPile(game.players[winner], entry.card);
       continue;
     }
 
-    addCardToPile(game.players[winner], entry.card);
+    const ownTeam = playerTeam(game, entry.player);
+    const slamAgainst = winnerTeam !== ownTeam && campTricks(game, winnerTeam) === game.trickNumber - 1;
+    if (isLastTrick && !slamAgainst) {
+      // Played last, the Excuse changes camp and nothing is owed.
+      const receiver = winnerTeam !== ownTeam ? winner : game.players.findIndex((player) => player.team !== ownTeam);
+      addCardToPile(game.players[receiver === -1 ? winner : receiver], entry.card);
+      game.log.unshift(t("game.play.excuseMoved"));
+      continue;
+    }
+
+    addCardToPile(game.players[entry.player], entry.card);
+    if (winnerTeam !== ownTeam) {
+      game.pendingExcuseCompensations.push({ from: entry.player, to: winner });
+    }
+    game.log.unshift(t("game.play.excuseKept", { player: playerName(game, entry.player) }));
   }
 
   settlePendingExcuseCompensations(game);
 }
 
-function announceHandful(playerIndex) {
-  const game = getCurrentGame();
-  if (!game || game.phase !== "playing" || game.trickNumber !== 1 || game.trick.length > 0) {
-    return;
-  }
-
-  const handful = detectHandfuls([game.players[playerIndex]], game.playerCount)[0];
-  if (!handful || game.players[playerIndex].announcedHandful) {
-    return;
-  }
-
-  const announced = { ...handful, player: playerIndex };
-  game.players[playerIndex].announcedHandful = true;
-  game.handfuls.push(announced);
-  game.log.unshift(`${playerName(game, playerIndex)} annonce une ${announced.level} (${announced.bonus} points).`);
-  saveProgress();
-  render();
-}
-
-function autoAnnounceOpponentHandfuls(game) {
-  if (game.trickNumber !== 1 || game.trick.length > 0) {
-    return;
-  }
-
-  for (let playerIndex = 1; playerIndex < game.players.length; playerIndex += 1) {
-    const handful = detectHandfuls([game.players[playerIndex]], game.playerCount)[0];
-    if (!handful || game.players[playerIndex].announcedHandful) {
-      continue;
-    }
-
-    const announced = { ...handful, player: playerIndex };
-    game.players[playerIndex].announcedHandful = true;
-    game.handfuls.push(announced);
-    game.log.unshift(`${playerName(game, playerIndex)} annonce une ${announced.level} (${announced.bonus} points).`);
-  }
+function finishDeal(game) {
+  writeOffExcuseCompensations(game);
+  game.phase = "ended";
+  game.finalScore = calculateFinalScore(game);
+  game.slam = game.finalScore.slam;
+  recordGameFinished(game);
+  recordMatchDeal(game);
+  game.log.unshift(
+    t(game.finalScore.success ? "game.play.finishedWon" : "game.play.finishedLost", {
+      player: playerName(game, game.taker),
+      contract: game.contract.name,
+      points: formatPoints(Math.abs(game.finalScore.delta)),
+    })
+  );
 }
 
 function resolveTrick(game) {
-  const winner = getWinningEntry(game.trick)?.player ?? game.leader;
+  const winner = trickWinner(game)?.player ?? game.leader;
+  const excuseSlam = excuseWinsTrick(game, game.trick);
   const cards = game.trick.map((entry) => entry.card);
   const player = game.players[winner];
   const beforePoints = player.points;
@@ -462,17 +513,27 @@ function resolveTrick(game) {
   assignTrickCards(game, winner);
   player.tricks += 1;
 
-  if (game.trickNumber === (game.totalTricks || 18) && cards.some((card) => card.id === "trump-1")) {
+  if (game.trickNumber === totalTricksOf(game) && cards.some((card) => card.id === PETIT_ID)) {
     game.petitAuBout = {
       player: winner,
       team: player.team,
     };
   }
+  // In a slam closed by the Excuse, the Petit counts in the second to last trick.
+  const previous = game.trickReviews?.[0];
+  if (excuseSlam && previous?.cards.some((entry) => entry.card.id === PETIT_ID)) {
+    game.petitAuBout = {
+      player: previous.winner,
+      team: game.players[previous.winner].team,
+    };
+  }
 
   game.log.unshift(
-    `${playerName(game, winner)} remporte le pli ${game.trickNumber} (${formatPoints(
-      Math.max(0, player.points - beforePoints)
-    )} points marques).`
+    t("game.play.trickWon", {
+      player: playerName(game, winner),
+      trick: game.trickNumber,
+      points: formatPoints(Math.max(0, player.points - beforePoints)),
+    })
   );
   if (!game.trickReviews) {
     game.trickReviews = [];
@@ -503,7 +564,7 @@ function resolveTrick(game) {
   game.replayReviewIndex = 0;
   game.replayStep = review.cards.length;
   game.pendingUserReview = null;
-  game.feedback = `${playerName(game, winner)} prend la main.`;
+  game.feedback = t("game.play.lead", { player: playerName(game, winner) });
   game.trick = [];
   game.trickComplete = false;
   game.leader = winner;
@@ -514,21 +575,15 @@ function resolveTrick(game) {
   game.hintTitle = null;
 
   if (game.players.every((seat) => seat.hand.length === 0)) {
-    game.phase = "ended";
-    game.finalScore = calculateFinalScore(game);
-    recordGameFinished(game);
-    game.log.unshift(
-      `Partie terminée. ${playerName(game, game.taker)} ${game.finalScore.success ? "réussit" : "chute"} ${
-        game.contract.name
-      } de ${formatPoints(Math.abs(game.finalScore.delta))} point(s).`
-    );
+    finishDeal(game);
   }
 }
 
+// One round only: the next seat that has not spoken yet.
 function nextBidder(game, fromPlayer) {
   for (let offset = 1; offset <= game.players.length; offset += 1) {
     const candidate = (fromPlayer + offset) % game.players.length;
-    if (!game.bidding.passed[candidate]) {
+    if (!game.bidding.spoken[candidate]) {
       return candidate;
     }
   }
@@ -536,18 +591,50 @@ function nextBidder(game, fromPlayer) {
 }
 
 function shouldFinishBidding(game) {
-  const activePlayers = game.bidding.passed.filter((passed) => !passed).length;
-  if (!game.bidding.highestContractId) {
-    return activePlayers === 0;
+  const highestPossible = CONTRACT_ORDER[CONTRACT_ORDER.length - 1];
+  return game.bidding.highestContractId === highestPossible || game.bidding.spoken.every(Boolean);
+}
+
+// Records the bid of the current bidder, pass included. Returns false when the bid is not allowed.
+function applyBid(game, contractId) {
+  if (game.phase !== "bidding") {
+    return false;
   }
-  return game.bidding.turnsSinceBid >= game.players.length - 1 || activePlayers <= 1;
+
+  const playerIndex = game.bidding.currentPlayer;
+  const isPass = contractId === PASS_BID;
+  if (!isPass && !nextContractOptions(game.bidding.highestContractId).includes(contractId)) {
+    return false;
+  }
+
+  game.bidding.spoken[playerIndex] = true;
+  game.bidding.history.push({ player: playerIndex, bid: contractId });
+  if (isPass) {
+    game.bidding.passed[playerIndex] = true;
+    game.bidding.turnsSinceBid += 1;
+    game.log.unshift(t("game.bidding.pass", { player: playerName(game, playerIndex) }));
+  } else {
+    game.bidding.highestBidder = playerIndex;
+    game.bidding.highestContractId = contractId;
+    game.bidding.turnsSinceBid = 0;
+    game.log.unshift(
+      t("game.bidding.bid", { player: playerName(game, playerIndex), contract: CONTRACTS[contractId].name })
+    );
+  }
+
+  if (shouldFinishBidding(game)) {
+    finishBidding(game);
+  } else {
+    game.bidding.currentPlayer = nextBidder(game, playerIndex);
+  }
+  return true;
 }
 
 function finishBidding(game) {
   if (!game.bidding.highestContractId) {
     game.phase = "passedOut";
-    game.feedback = "Tout le monde passe. Recommencez pour une nouvelle donne.";
-    game.log.unshift("La donne est passée par tous les joueurs.");
+    game.feedback = t("game.bidding.passedOutFeedback");
+    game.log.unshift(t("game.bidding.passedOut"));
     return;
   }
 
@@ -558,70 +645,90 @@ function finishBidding(game) {
   for (let index = 0; index < game.players.length; index += 1) {
     game.players[index].team = index === taker ? "taker" : "defense";
   }
-  if (game.playerCount === 5) {
-    assignCalledPartner(game, taker);
-  }
+  game.log.unshift(t("game.bidding.taker", { player: playerName(game, taker), contract: contract.name }));
 
-  game.log.unshift(`${playerName(game, taker)} devient preneur sur ${contract.name}.`);
-  prepareGameAfterBidding(game);
-}
-
-function assignCalledPartner(game, taker) {
-  const ranks = ["R", "D", "C", "V"];
-  let calledCard = null;
-  let calledPlayer = taker;
-
-  for (const rank of ranks) {
-    const candidates = SUITS.map((suit) => `${suit.id}-${rank}`).map(cardById);
-    const heldByAnother = candidates.find((candidate) =>
-      game.players.some((player, index) => index !== taker && player.hand.some((card) => card.id === candidate.id))
-    );
-    const fallbackHeld = candidates.find((candidate) =>
-      game.players.some((player) => player.hand.some((card) => card.id === candidate.id))
-    );
-    calledCard = heldByAnother || fallbackHeld || null;
-    if (calledCard) {
-      calledPlayer = game.players.findIndex((player) => player.hand.some((card) => card.id === calledCard.id));
-      break;
-    }
-  }
-
-  if (!calledCard || calledPlayer === -1) {
+  if (game.players.length !== CALLING_PLAYER_COUNT) {
+    prepareGameAfterBidding(game);
     return;
   }
 
-  game.calledCard = calledCard;
-  game.calledPlayer = calledPlayer;
-  if (calledPlayer !== taker) {
-    game.players[calledPlayer].team = "taker";
-    game.log.unshift(
-      `${playerName(game, taker)} appelle ${cardName(calledCard)}: ${playerName(game, calledPlayer)} est partenaire.`
-    );
-  } else {
-    game.log.unshift(`${playerName(game, taker)} appelle ${cardName(calledCard)} et joue seul.`);
+  game.phase = "call";
+  game.feedback = t("game.call.prompt");
+  if (taker !== 0 || game.simulation) {
+    applyCall(game, programCall(game, taker));
   }
 }
 
-function prepareGameAfterBidding(game) {
-  if (game.contract.dogMode === "take") {
-    if (game.taker === 0) {
-      game.phase = "dog";
-      game.feedback = "Prenez le chien, puis faites votre écart.";
-      return;
-    }
+// King, then queen, knight and jack when the taker holds all four of the rank above.
+function callableCards(game, seat) {
+  if (game.players.length !== CALLING_PLAYER_COUNT) {
+    return [];
+  }
+  const held = new Set(game.players[seat].hand.map((card) => card.id));
+  const idsOfRank = (rank) => SUITS.map((suit) => `${suit.id}-${rank}`);
+  const rank =
+    CALL_RANKS.find((candidate) => !idsOfRank(candidate).every((id) => held.has(id))) ||
+    CALL_RANKS[CALL_RANKS.length - 1];
+  return idsOfRank(rank);
+}
 
-    game.players[game.taker].hand = sortHand([...game.players[game.taker].hand, ...game.dog]);
-    game.log.unshift(`${playerName(game, game.taker)} prend le chien.`);
-    game.dog = [];
-    autoDiscardForTaker(game);
-    game.phase = "playing";
-    autoAnnounceOpponentHandfuls(game);
-    game.feedback = `${playerName(game, game.taker)} a fait son écart. Vous jouez en défense.`;
+// Used only when no call strategy is loaded: a suit the taker holds, outside his hand.
+function fallbackCall(game, seat) {
+  const hand = game.players[seat].hand;
+  const score = (id) =>
+    (hand.some((card) => card.id === id) ? 0 : 100) +
+    hand.filter((card) => card.suit === cardById(id).suit).length;
+  return callableCards(game, seat).reduce((best, id) => (score(id) > score(best) ? id : best));
+}
+
+function programCall(game, seat) {
+  const chosen = typeof chooseOpponentCall === "function" ? chooseOpponentCall(game, seat) : null;
+  return callableCards(game, seat).includes(chosen) ? chosen : fallbackCall(game, seat);
+}
+
+function applyCall(game, cardId) {
+  if (game.phase !== "call" || !callableCards(game, game.taker).includes(cardId)) {
+    return false;
+  }
+
+  const holder = game.players.findIndex((player) => player.hand.some((card) => card.id === cardId));
+  game.calledCard = cardById(cardId);
+  game.calledPlayer = holder === -1 ? game.taker : holder;
+  game.partnerRevealed = false;
+  if (game.calledPlayer !== game.taker) {
+    game.players[game.calledPlayer].team = "taker";
+  }
+  game.log.unshift(
+    t("game.call.called", { player: playerName(game, game.taker), card: cardName(game.calledCard) })
+  );
+  prepareGameAfterBidding(game);
+  return true;
+}
+
+function prepareGameAfterBidding(game) {
+  game.currentPlayer = game.leader;
+
+  if (game.contract.dogMode === "take") {
+    game.revealedDog = game.dog.map(cloneCard);
+    // A called card seen in the dog tells everybody the taker is alone.
+    if (game.calledCard && game.dog.some((card) => card.id === game.calledCard.id)) {
+      game.partnerRevealed = true;
+    }
+    if (game.simulation) {
+      takeDogForProgram(game);
+    } else if (game.taker === 0) {
+      game.phase = "dog";
+      game.feedback = t("game.dog.prompt");
+    } else {
+      game.phase = "reveal";
+      game.feedback = t("game.dog.revealed", { player: playerName(game, game.taker) });
+      game.log.unshift(game.feedback);
+    }
     return;
   }
 
   if (game.contract.dogMode === "taker") {
-    giveCardsToPlayer(game, game.taker, game.dog, "cartes du chien");
+    giveCardsToPlayer(game, game.taker, game.dog);
     game.dog = [];
   } else if (game.contract.dogMode === "defense") {
     const defenseIndex = game.players.findIndex((player) => player.team === "defense");
@@ -629,21 +736,68 @@ function prepareGameAfterBidding(game) {
       addCardToPile(game.players[defenseIndex], card);
     }
     game.dog = [];
-    game.log.unshift("Le chien est réservé à la défense pour le score.");
+    game.log.unshift(t("game.dog.defense"));
   }
 
   game.phase = "playing";
-  autoAnnounceOpponentHandfuls(game);
+  game.feedback = "";
+}
+
+function takeDogForProgram(game) {
+  game.players[game.taker].hand = sortHand([...game.players[game.taker].hand, ...game.dog]);
+  game.log.unshift(t("game.dog.taken", { player: playerName(game, game.taker) }));
+  game.dog = [];
+  autoDiscardForTaker(game);
+  game.phase = "playing";
+  game.feedback = t("game.discard.opponentDone", { player: playerName(game, game.taker) });
+}
+
+// Ends the public dog presentation of another player's contract.
+function completeReveal(game) {
+  if (game.phase !== "reveal") {
+    return false;
+  }
+  takeDogForProgram(game);
+  return true;
+}
+
+// Moves a validated discard from the taker's hand to his pile.
+function applyDiscard(game, cardIds) {
+  const player = game.players[game.taker];
+  const discard = [];
+  for (const cardId of cardIds) {
+    const card = removeCardFromHand(player.hand, cardId);
+    if (card) {
+      discard.push(card);
+      addCardToPile(player, card);
+    }
+  }
+
+  player.hand = sortHand(player.hand);
+  game.discard = discard;
+  game.selectedDiscard = [];
+  game.shownDiscard = discard.filter((card) => card.type === "trump").map(cloneCard);
+  game.log.unshift(t("game.discard.done", { player: playerName(game, game.taker), count: discard.length }));
+  if (game.shownDiscard.length > 0) {
+    game.log.unshift(t("game.discard.shownTrumps", { cards: game.shownDiscard.map(cardName).join(", ") }));
+  }
+}
+
+function fallbackDiscard(hand, count) {
+  const candidates = hand.filter((card) => !card.bout && !(card.type === "suit" && card.rank === "R"));
+  const weight = (card) => (card.type === "trump" ? 100 : 0) + card.points * 20 + card.strength;
+  return candidates
+    .sort((a, b) => weight(a) - weight(b))
+    .slice(0, count)
+    .map((card) => card.id);
 }
 
 function autoDiscardForTaker(game) {
-  const player = game.players[game.taker];
-  const discard = chooseDiscardCards(player.hand, game.dogSize || 6);
-  for (const card of discard) {
-    removeCardFromHand(player.hand, card.id);
-    addCardToPile(player, card);
+  const hand = game.players[game.taker].hand;
+  const count = game.dogSize || 6;
+  let ids = chooseDiscardCards(hand, count, { game, seat: game.taker }).map((card) => card.id);
+  if (!isDiscardAllowed(hand, ids, count)) {
+    ids = fallbackDiscard(hand, count);
   }
-  player.hand = sortHand(player.hand);
-  game.discard = discard;
-  game.log.unshift(`${playerName(game, game.taker)} écarte ${game.dogSize || 6} cartes.`);
+  applyDiscard(game, ids);
 }

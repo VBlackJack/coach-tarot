@@ -98,21 +98,42 @@ function illegalReason(card, hand, trick) {
 
   const hasLeadSuit = hand.some((item) => item.type === "suit" && item.suit === lead.suit);
   if (lead.type === "suit" && hasLeadSuit && card.suit !== lead.suit && card.type !== "excuse") {
-    return `Vous devez fournir ${lead.suitName}.`;
+    return t("game.illegal.follow", { suit: lead.suitName });
   }
 
   const hasTrump = hand.some((item) => item.type === "trump");
   if (lead.type === "suit" && !hasLeadSuit && hasTrump && card.type !== "trump" && card.type !== "excuse") {
-    return "Vous devez couper avec un atout.";
+    return t("game.illegal.cut");
   }
 
   const bestTrump = highestTrumpInTrick(trick);
   const canOvertrump = hand.some((item) => item.type === "trump" && item.strength > bestTrump);
   if ((lead.type === "trump" || bestTrump > 0) && canOvertrump && card.type === "trump" && card.strength <= bestTrump) {
-    return "Vous devez monter à l'atout.";
+    return t("game.illegal.overtrump");
   }
 
-  return "Cette carte n'est pas jouable dans ce pli.";
+  return t("game.illegal.other");
+}
+
+// Five players: the very first card cannot be in the called suit, except the called card itself.
+function legalCardsFor(game, seat) {
+  const legal = getLegalCards(game.players[seat].hand, game.trick);
+  const called = game.calledCard;
+  const isOpeningLead =
+    game.players.length === CALLING_PLAYER_COUNT && called && game.trickNumber === 1 && game.trick.length === 0;
+  if (!isOpeningLead) {
+    return legal;
+  }
+
+  const allowed = legal.filter((card) => card.id === called.id || card.suit !== called.suit);
+  return allowed.length > 0 ? allowed : legal;
+}
+
+function illegalReasonFor(game, seat, card) {
+  if (legalCardsFor(game, seat).some((legal) => legal.id === card.id)) {
+    return "";
+  }
+  return illegalReason(card, game.players[seat].hand, game.trick) || t("game.illegal.calledSuit");
 }
 
 function getWinningEntry(trick) {
@@ -144,12 +165,12 @@ function playerTeam(game, playerIndex) {
 
 function strategicTeamLabel(team) {
   if (team === "taker") {
-    return "camp preneur";
+    return t("game.camp.taker");
   }
   if (team === "defense") {
-    return "defense";
+    return t("game.camp.defense");
   }
-  return "camp";
+  return t("game.camp.unknown");
 }
 
 function winnerAfterCard(game, playerIndex, card) {
@@ -175,10 +196,38 @@ function playersAfterCurrentInTrick(game, playerIndex) {
   return players;
 }
 
-function cardCanPayExcuseCompensation(card) {
-  return card.type !== "excuse" && !card.bout && card.points === 0.5;
+function totalTricksOf(game) {
+  return game.totalTricks || 18;
 }
 
+function campTricks(game, team) {
+  return game.players
+    .filter((player) => player.team === team)
+    .reduce((sum, player) => sum + (player.tricks || 0), 0);
+}
+
+// Slam case: a camp that won every previous trick takes the last one with the Excuse.
+function excuseWinsTrick(game, trick) {
+  const excuse = trick.find((entry) => entry.card.type === "excuse");
+  if (!excuse || game.trickNumber !== totalTricksOf(game)) {
+    return false;
+  }
+  const team = playerTeam(game, excuse.player);
+  return team !== "undecided" && campTricks(game, team) === game.trickNumber - 1;
+}
+
+function trickWinner(game, trick = game.trick) {
+  if (excuseWinsTrick(game, trick)) {
+    return trick.find((entry) => entry.card.type === "excuse");
+  }
+  return getWinningEntry(trick);
+}
+
+function cardCanPayExcuseCompensation(card) {
+  return card.type !== "excuse" && !card.bout && card.points === COMPENSATION_POINTS;
+}
+
+// The debt is owed camp to camp and can be paid from any pile of the paying camp.
 function settlePendingExcuseCompensations(game) {
   if (!game.pendingExcuseCompensations?.length) {
     return;
@@ -188,21 +237,39 @@ function settlePendingExcuseCompensations(game) {
   for (const compensation of game.pendingExcuseCompensations) {
     const fromPlayer = game.players[compensation.from];
     const toPlayer = game.players[compensation.to];
-    const card = fromPlayer.won.find(cardCanPayExcuseCompensation);
+    if (fromPlayer.team === toPlayer.team) {
+      continue;
+    }
 
-    if (!card) {
+    const payer = [fromPlayer, ...game.players.filter((player) => player.team === fromPlayer.team)].find((player) =>
+      player.won.some(cardCanPayExcuseCompensation)
+    );
+    if (!payer) {
       remaining.push(compensation);
       continue;
     }
 
-    const moved = removeCardFromPile(fromPlayer, card.id);
+    const moved = removeCardFromPile(payer, payer.won.find(cardCanPayExcuseCompensation).id);
     addCardToPile(toPlayer, moved);
-    game.log.unshift(
-      `${fromPlayer.name} compense l'Excuse avec ${cardName(moved)} pour ${toPlayer.name}.`
-    );
+    // The card is not named: it may come from a hidden discard or dog.
+    game.log.unshift(t("game.play.compensation", { from: fromPlayer.name, to: toPlayer.name }));
   }
 
   game.pendingExcuseCompensations = remaining;
+}
+
+function adjustPlayerPoints(player, amount) {
+  player.pointsAdjustment = (player.pointsAdjustment || 0) + amount;
+  player.points += amount;
+}
+
+// End of the deal: a debt that no card could pay is settled as half a point.
+function writeOffExcuseCompensations(game) {
+  for (const compensation of game.pendingExcuseCompensations || []) {
+    adjustPlayerPoints(game.players[compensation.from], -COMPENSATION_POINTS);
+    adjustPlayerPoints(game.players[compensation.to], COMPENSATION_POINTS);
+  }
+  game.pendingExcuseCompensations = [];
 }
 
 function teamCards(game, team) {
@@ -222,16 +289,7 @@ function countBouts(cards) {
 }
 
 function targetForBouts(bouts) {
-  if (bouts <= 0) {
-    return 56;
-  }
-  if (bouts === 1) {
-    return 51;
-  }
-  if (bouts === 2) {
-    return 41;
-  }
-  return 36;
+  return BOUT_TARGETS[Math.max(0, Math.min(BOUT_TARGETS.length - 1, bouts))];
 }
 
 function scoringTakerPoints(takerPoints, target) {
@@ -241,23 +299,67 @@ function scoringTakerPoints(takerPoints, target) {
   return takerPoints >= target ? Math.ceil(takerPoints) : Math.floor(takerPoints);
 }
 
-function detectHandfuls(players, playerCount = 4) {
+function trumpCards(hand) {
+  return hand.filter((card) => card.type === "trump");
+}
+
+function isPetitSec(hand) {
+  const trumps = trumpCards(hand);
+  return trumps.length === 1 && trumps[0].id === PETIT_ID && !hand.some((card) => card.id === EXCUSE_ID);
+}
+
+// The Excuse only completes the count. Extra trumps: show the lowest, keeping the Petit hidden.
+function handfulFor(hand, playerCount) {
   const thresholds = HANDFUL_THRESHOLDS[playerCount] || HANDFUL_THRESHOLDS[4];
+  const trumps = trumpCards(hand).sort((a, b) => a.strength - b.strength);
+  const excuse = hand.find((card) => card.type === "excuse");
+  const tier = HANDFUL_TIERS.find((item) => trumps.length + (excuse ? 1 : 0) >= thresholds[item.id]);
+  if (!tier) {
+    return null;
+  }
+
+  const needed = thresholds[tier.id];
+  let shown = trumps;
+  if (trumps.length < needed) {
+    shown = [...trumps, excuse];
+  } else if (trumps.length > needed) {
+    shown = trumps.filter((card) => card.id !== PETIT_ID).slice(0, needed);
+  }
+  return { level: tier.name, bonus: tier.bonus, cards: shown.map((card) => card.id) };
+}
+
+function detectHandfuls(players, playerCount = 4) {
   return players
     .map((player, index) => {
-      const trumps = player.hand.filter((card) => card.type === "trump" || card.type === "excuse").length;
-      if (trumps >= thresholds.triple) {
-        return { player: index, level: "triple poignée", bonus: 40 };
-      }
-      if (trumps >= thresholds.double) {
-        return { player: index, level: "double poignée", bonus: 30 };
-      }
-      if (trumps >= thresholds.poignee) {
-        return { player: index, level: "poignée", bonus: 20 };
-      }
-      return null;
+      const handful = handfulFor(player.hand, playerCount);
+      return handful ? { player: index, ...handful } : null;
     })
     .filter(Boolean);
+}
+
+function discardTrumpsNeeded(hand, count) {
+  const others = hand.filter((card) => card.type === "suit" && card.rank !== "R");
+  return Math.max(0, count - others.length);
+}
+
+// The whole selection is checked: no king, no bout, and only as many trumps as required.
+function isDiscardAllowed(hand, cardIds, count) {
+  const cards = [...new Set(cardIds)].map((id) => hand.find((card) => card.id === id)).filter(Boolean);
+  if (cardIds.length !== count || cards.length !== count) {
+    return false;
+  }
+  if (cards.some((card) => card.bout || (card.type === "suit" && card.rank === "R"))) {
+    return false;
+  }
+  return trumpCards(cards).length === discardTrumpsNeeded(hand, count);
+}
+
+function slamCamp(game) {
+  const total = game.totalTricks || 0;
+  if (total === 0) {
+    return null;
+  }
+  return ["taker", "defense"].find((team) => campTricks(game, team) === total) || null;
 }
 
 function calculateFinalScore(game) {
@@ -267,15 +369,17 @@ function calculateFinalScore(game) {
   const bouts = countBouts(takerCards);
   const target = targetForBouts(bouts);
   const scoredTakerPoints = scoringTakerPoints(takerPoints, target);
-  const scoredDefensePoints = 91 - scoredTakerPoints;
+  const scoredDefensePoints = TOTAL_POINTS - scoredTakerPoints;
   const delta = scoredTakerPoints - target;
-  const contractScore = (25 + Math.abs(delta)) * game.contract.multiplier;
+  const contractScore = (CONTRACT_BASE_SCORE + Math.abs(delta)) * game.contract.multiplier;
   const petitBonus = game.petitAuBout
-    ? (game.petitAuBout.team === "taker" ? 1 : -1) * 10 * game.contract.multiplier
+    ? (game.petitAuBout.team === "taker" ? 1 : -1) * PETIT_BONUS * game.contract.multiplier
     : 0;
   const totalHandfulBonus = (game.handfuls || []).reduce((sum, handful) => sum + handful.bonus, 0);
   const handfulBonus = (delta >= 0 ? 1 : -1) * totalHandfulBonus;
-  const signedScore = (delta >= 0 ? 1 : -1) * contractScore + petitBonus + handfulBonus;
+  const slam = slamCamp(game);
+  const slamBonus = slam ? (slam === "taker" ? 1 : -1) * SLAM_BONUS : 0;
+  const signedScore = (delta >= 0 ? 1 : -1) * contractScore + petitBonus + handfulBonus + slamBonus;
   const winnerTeam = delta >= 0 ? "taker" : "defense";
 
   return {
@@ -292,6 +396,8 @@ function calculateFinalScore(game) {
     contractScore,
     petitBonus,
     handfulBonus,
+    slam,
+    slamBonus,
     signedScore,
     success: delta >= 0,
     winnerTeam,
@@ -323,4 +429,91 @@ function campFinalScore(game, team) {
     }
     return sum + playerFinalScore(game, index);
   }, 0);
+}
+
+function takerHeldCalledCard(game) {
+  const id = game.calledCard.id;
+  return Boolean(
+    game.initialDeal?.hands?.[game.taker]?.includes(id) ||
+      game.players[game.taker].hand.some((card) => card.id === id) ||
+      (game.playedCards || []).some((entry) => entry.player === game.taker && entry.card.id === id)
+  );
+}
+
+// What `viewer` is entitled to know about the camp of `seat`.
+function publicTeam(game, viewer, seat) {
+  if (game.taker === null || game.taker === undefined) {
+    return "undecided";
+  }
+  if (seat === game.taker) {
+    return "taker";
+  }
+  if (game.players.length !== CALLING_PLAYER_COUNT) {
+    return "defense";
+  }
+  if (game.partnerRevealed || game.phase === "ended") {
+    return game.players[seat].team === "taker" ? "taker" : "defense";
+  }
+  if (!game.calledCard) {
+    return "unknown";
+  }
+  if (viewer === game.taker) {
+    return takerHeldCalledCard(game) ? "defense" : "unknown";
+  }
+  if (viewer === game.calledPlayer) {
+    return seat === viewer ? "taker" : "defense";
+  }
+  return seat === viewer ? "defense" : "unknown";
+}
+
+function publicScore(game, viewer) {
+  const piles = { taker: [], defense: [] };
+  const points = { taker: 0, defense: 0 };
+  const add = (team, cards) => {
+    if (piles[team]) {
+      piles[team].push(...cards);
+      points[team] += pointsOf(cards);
+    }
+  };
+  let hiddenCards = 0;
+  const ended = game.phase === "ended";
+
+  if (ended) {
+    for (const team of ["taker", "defense"]) {
+      piles[team] = teamCards(game, team);
+      points[team] = teamPoints(game, team);
+    }
+  } else {
+    for (const review of game.trickReviews || []) {
+      const winnerTeam = publicTeam(game, viewer, review.winner);
+      for (const entry of review.cards) {
+        const ownTeam = entry.card.type === "excuse" ? publicTeam(game, viewer, entry.player) : winnerTeam;
+        add(ownTeam, [entry.card]);
+        if (ownTeam !== winnerTeam && piles[ownTeam] && piles[winnerTeam]) {
+          points[ownTeam] -= COMPENSATION_POINTS;
+          points[winnerTeam] += COMPENSATION_POINTS;
+        }
+      }
+    }
+
+    const dogMode = game.contract?.dogMode;
+    if (dogMode === "take") {
+      const known = viewer === game.taker ? game.discard || [] : game.shownDiscard || [];
+      add("taker", known);
+      hiddenCards = game.discard?.length ? game.discard.length - known.length : 0;
+    } else if (dogMode) {
+      hiddenCards = game.dogSize || 0;
+    }
+  }
+
+  const bouts = countBouts(piles.taker);
+  return {
+    takerPoints: points.taker,
+    defensePoints: points.defense,
+    bouts,
+    target: targetForBouts(bouts),
+    hiddenCards,
+    partnerUnknown:
+      game.taker !== null && game.players.some((_, seat) => publicTeam(game, viewer, seat) === "unknown"),
+  };
 }

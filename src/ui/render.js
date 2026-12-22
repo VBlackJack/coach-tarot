@@ -34,7 +34,7 @@ function render() {
   app.innerHTML = `
     <div class="app-shell ${state.settings.navCollapsed ? "sidebar-collapsed" : ""} card-size-${escapeHtml(state.settings.cardSize)}${phaseClass}">
       ${renderAppSidebar()}
-      <main class="main${phaseClass}">${content}</main>
+      <main class="main${phaseClass}">${renderPendingConfirmation()}${content}</main>
     </div>
   `;
   app.onclick = handleAppClick;
@@ -44,6 +44,31 @@ function render() {
   restorePendingHandScroll(app);
   bindDogTestSequence();
 }
+
+function renderPendingConfirmation() {
+  if (!state.pendingConfirmation) {
+    return "";
+  }
+  return `
+    <section class="panel phase-panel" role="alertdialog">
+      <div class="panel-header">
+        <div>
+          <h2>${escapeHtml(t("game.ui.confirmTitle"))}</h2>
+          <p>${escapeHtml(t("game.ui.confirmDetail"))}</p>
+        </div>
+        <div class="top-actions">
+          <button class="ghost-button" data-action="cancel-pending">${escapeHtml(t("game.ui.cancel"))}</button>
+          <button class="primary-button" data-action="confirm-pending">${escapeHtml(t("game.ui.confirm"))}</button>
+        </div>
+      </div>
+    </section>
+  `;
+}
+
+registerActions({
+  "confirm-pending": () => confirmPendingAction(),
+  "cancel-pending": () => cancelPendingAction(),
+});
 
 function escapeHtml(value) {
   return String(value)
