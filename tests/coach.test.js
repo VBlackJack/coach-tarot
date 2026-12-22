@@ -382,6 +382,86 @@ const rated = app.biddingAdvice(dealWithHand(strongHand), 0);
 const shownRate = app.displayRate(rated.estimates[rated.recommended].success);
 assert(rated.reasons[0].includes(` ${shownRate} fois sur 100`), rated.reasons[0]);
 
+// ---- two facts random deals seldom reach ----
+// Each check is also run against a copy of the application whose logic is broken in memory: it must fail there.
+function breaks(check, name, from, to) {
+  const broken = loadApp();
+  const source = vm.runInContext(`${name}.toString()`, broken);
+  assert(source.includes(from), `${name} no longer holds: ${from}`);
+  vm.runInContext(`${name} = ${source.replace(from, to)}`, broken);
+  assert.throws(() => check(broken), assert.AssertionError, `the check does not see a broken ${name}`);
+}
+
+function table(target, { hand, trick = [], trickNumber = 5, taker = 1, playerCount = 4, tricks = [] }) {
+  const game = target.createNewGame("test", playerCount);
+  game.phase = "playing";
+  game.taker = taker;
+  game.contract = vm.runInContext("CONTRACTS.garde", target);
+  game.players.forEach((player, seat) => {
+    Object.assign(player, { team: seat === taker ? "taker" : "defense", tricks: tricks[seat] || 0 });
+    player.hand = seat === 0 ? hand.map(target.cardById) : [];
+  });
+  game.trick = trick.map(([player, id]) => ({ player, card: target.cardById(id) }));
+  game.trickNumber = trickNumber;
+  game.currentPlayer = 0;
+  return game;
+}
+
+// The called card was seen in the dog: there is no partner to look for.
+function calledCardInDog(target) {
+  const game = table(target, { hand: ["hearts-3", "hearts-4"], playerCount: 5 });
+  game.calledCard = target.cardById("hearts-R");
+  game.partnerRevealed = false;
+  const said = () => target.tacticalReason(game, 0, target.cardById("hearts-3")) || "";
+  assert(said().includes("couleur appelée"), "control: the called suit is mentioned while the card is unseen");
+  game.revealedDog = [target.cardById("hearts-R")];
+  assert(!said().includes("couleur appelée"), said());
+}
+calledCardInDog(loadApp());
+breaks(calledCardInDog, "tacticalReason", "&& !calledInDog", "");
+
+// Played in the last trick, the Excuse is lost with its points; before that it keeps them.
+function excuseGiven(target) {
+  const figures = { contractRate: 0.5, expectedMargin: 0, teamWinRate: 0, equivalent: false };
+  const cause = (trickNumber) => {
+    const game = table(target, {
+      hand: ["excuse", "hearts-2"],
+      trick: [[1, "hearts-R"], [2, "hearts-3"], [3, "hearts-4"]],
+      trickNumber,
+      tricks: [2, 2, 1, 1],
+    });
+    return target
+      .explainChoice(
+        { card: target.cardById("hearts-2"), score: 99, ...figures, contractRate: 0.6 },
+        { card: target.cardById("excuse"), score: 50, ...figures },
+        { game, seat: 0 }
+      )
+      .join(" ");
+  };
+  assert(cause(18).includes("l'Excuse lui donne 4,5 points"), cause(18));
+  assert(!cause(5).includes("4,5 points"), cause(5));
+}
+excuseGiven(loadApp());
+breaks(excuseGiven, "pointsAtRisk", "return lost ? card.points : 0;", "return 0;");
+breaks(excuseGiven, "pointsAtRisk", "return lost ? card.points : 0;", "return card.points;");
+
+// The value told for the last trick counts an Excuse that goes to the winner.
+function excuseInLastTrickValue(target) {
+  const game = table(target, { hand: ["excuse"], trick: [[1, "hearts-R"], [2, "hearts-3"], [3, "hearts-4"]], trickNumber: 18, tricks: [8, 4, 3, 2] });
+  assert(target.playCard(game, 0, "excuse"));
+  target.resolveTrick(game);
+  const review = game.trickReviews[0];
+  assert.strictEqual(review.winner, 1);
+  assert(review.explanation.includes("vaut 10 points"), review.explanation);
+}
+excuseInLastTrickValue(loadApp());
+breaks(
+  excuseInLastTrickValue,
+  "explainTrickWinner",
+  "const count = marked ??",
+  'const count = pointsOf(entries.filter((entry) => entry.card.type !== "excuse").map((entry) => entry.card)) ??'
+);
+
 assert.deepStrictEqual(missing(), [], "every message key should exist");
 
 console.log("coach.test.js: OK");

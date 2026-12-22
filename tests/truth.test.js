@@ -17,14 +17,18 @@
 "use strict";
 
 // Every sentence of the coach is read back and compared with the whole state, hidden cards included.
-// A larger run: TRUTH_REVIEWS=5000 node tests/truth.test.js
+// A larger run: TRUTH_REVIEWS=5000 TRUTH_SEED=2 node tests/truth.test.js
 
 const assert = require("assert");
 const vm = require("vm");
 const { loadApp } = require("./helpers/load-app");
 
-const app = loadApp();
+const SEED = Number(process.env.TRUTH_SEED) || 20261222;
+const app = loadApp({ seed: SEED });
 const run = (code) => vm.runInContext(code, app);
+// Some searches stop on a time limit: with a still clock they all run their full number of worlds, and the same
+// seed gives the same deals on any machine.
+run("Date.now = () => 0");
 const REVIEWS = Number(process.env.TRUTH_REVIEWS) || 450;
 const WORLDS = 6;
 const PETIT = "trump-1";
@@ -112,9 +116,51 @@ const trumpsElsewhere = (game, seat) =>
     0
   );
 const seatOf = (game, name) => game.players.findIndex((_, seat) => app.playerName(game, seat) === name);
-function pointsStillNeeded(game) {
-  const taker = game.players.flatMap((_, seat) => (camp(game, seat) === "taker" ? game.players[seat].won : []));
-  return app.targetForBouts(taker.filter((card) => card.bout).length) - points(taker);
+
+// Trumps the user has not seen: in another hand, or in a dog that was never shown.
+function trumpsUnseen(game, seat) {
+  const seen = [
+    ...game.players[seat].hand,
+    ...allEntries(game).flat().map((entry) => entry.card),
+    ...(game.shownDiscard || []),
+    ...(seat === game.taker ? game.discard || [] : []),
+  ];
+  return 21 - new Set(seen.filter((card) => card.type === "trump").map((card) => card.id)).size;
+}
+// Out of a suit for everybody: the seat once played something else on that suit.
+const publiclyVoid = (game, seat, suitName) =>
+  allEntries(game).some((entries) => {
+    const led = lead(entries);
+    return (
+      led?.suitName === suitName &&
+      entries.some((entry) => entry.player === seat && entry.card.type !== "excuse" && entry.card.suit !== led.suit)
+    );
+  });
+// What the taker's camp visibly holds: the tricks as they are marked, half a point of an exchanged Excuse
+// included, and the discarded cards the user knows.
+function publicTakerPoints(game, seat) {
+  let total = 0;
+  let bouts = 0;
+  const add = (card) => {
+    total += card.points;
+    bouts += card.bout ? 1 : 0;
+  };
+  for (const review of game.trickReviews || []) {
+    const winning = camp(game, review.winner);
+    for (const entry of review.cards) {
+      const kept = entry.card.type === "excuse" ? camp(game, entry.player) : winning;
+      if (kept === "taker") {
+        add(entry.card);
+      }
+      if (kept !== winning) {
+        total += winning === "taker" ? 0.5 : -0.5;
+      }
+    }
+  }
+  if (game.contract.dogMode === "take") {
+    ((seat === game.taker ? game.discard : game.shownDiscard) || []).forEach(add);
+  }
+  return { total, bouts };
 }
 
 // ---- one check per kind of sentence ----
@@ -160,8 +206,11 @@ function check(kind, groups, context, you) {
     }
     case "position.trumpsLeft":
       return assert(trumpsElsewhere(game, seat) <= number(groups.count));
-    case "position.pointsNeeded":
-      return assert(mine === "taker" && pointsStillNeeded(game) <= number(groups.points));
+    case "position.pointsNeeded": {
+      assert.strictEqual(mine, "taker");
+      const taker = publicTakerPoints(game, seat);
+      return assert.strictEqual(number(groups.points), app.targetForBouts(taker.bouts) - taker.total);
+    }
     case "position.lastToPlay":
       return assert(last);
     case "choice.only":
@@ -215,9 +264,9 @@ function check(kind, groups, context, you) {
     case "cause.voidSuit": {
       const other = player();
       assert(game.trick.length === 0 && other >= 0 && camp(game, other) !== mine);
-      assert(!holdsSuit(game, other, groups.suit), "the named player has no card of the suit");
-      // A risk: the player is not publicly out of trumps and trumps are still out.
-      return assert(!publiclyTrumpless(game, other) && trumpsElsewhere(game, seat) > 0);
+      assert(publiclyVoid(game, other, groups.suit) && !holdsSuit(game, other, groups.suit));
+      // A risk: the player is not publicly out of trumps and some trumps are unseen.
+      return assert(!publiclyTrumpless(game, other) && trumpsUnseen(game, seat) > 0);
     }
     case "cause.trickRate":
       assert.strictEqual(number(groups.value), rate(best.teamWinRate));
@@ -247,9 +296,10 @@ function check(kind, groups, context, you) {
     case "reason.allyVoid":
     case "reason.opponentVoid": {
       const other = player();
-      assert(other >= 0 && other !== seat && !holdsSuit(game, other, groups.suit));
+      assert(other >= 0 && other !== seat);
+      assert(publiclyVoid(game, other, groups.suit) && !holdsSuit(game, other, groups.suit));
       assert.strictEqual(camp(game, other) === mine, kind === "reason.allyVoid");
-      return assert(!publiclyTrumpless(game, other) && trumpsElsewhere(game, seat) > 0);
+      return assert(!publiclyTrumpless(game, other) && trumpsUnseen(game, seat) > 0);
     }
     case "reason.boutSafe":
       return assert(card.bout && (card.type === "excuse" ? !isLastTrick(game) : last && campTakes(card)));
@@ -318,7 +368,7 @@ function verify(sentence, context) {
 }
 
 // ---- random deals ----
-let seed = 20261222;
+let seed = SEED % 2147483647;
 const random = () => {
   seed = (seed * 48271) % 2147483647;
   return seed / 2147483647;
