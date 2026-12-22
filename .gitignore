@@ -1,1 +1,4 @@
 .server.*
+.claude/
+CLAUDE.md
+local/

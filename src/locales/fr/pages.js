@@ -1,0 +1,202 @@
+/*
+ * Copyright 2026 Julien Bombled
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+"use strict";
+
+registerMessages("fr", "pages", {
+  home: {
+    title: "Coach Tarot",
+    intro: "Apprenez le tarot en jouant : un coach vous explique les règles et les bons réflexes, carte après carte.",
+    resume: { title: "Continuer la donne", button: "Continuer", other: "Nouvelle donne" },
+    start: {
+      title: "Nouvelle partie",
+      players: "Nombre de joueurs",
+      playersOption: "{count} joueurs",
+      mode: "Mode de jeu",
+      button: "Jouer une partie",
+    },
+    mode: {
+      guided: { name: "Avec le coach", text: "Conseils et explications à chaque étape." },
+      versus: { name: "Partie libre", text: "Contre l'ordinateur, sans conseil imposé : vous jouez à votre façon." },
+    },
+    training: {
+      title: "S'entraîner",
+      text: "Des exercices courts, sans limite, et des situations commentées.",
+      lessons: "Leçons",
+      lessonsText: "Neuf situations de jeu expliquées, en attaque et en défense.",
+      strategy: "Stratégie",
+      strategyText: "Les bons réflexes, chacun avec son exercice.",
+      record: "Série record : {best} · réussite {rate} %",
+      fresh: "Pas encore essayé",
+    },
+    progress: {
+      title: "Votre progression",
+      games: "Donnes terminées",
+      wins: "Donnes gagnées",
+      drills: "Questions répondues",
+      rate: "Réussite aux exercices (%)",
+      best: "Meilleure série",
+      lessons: "Choix de leçon essayés",
+      goodLessons: "Bons choix en leçon",
+    },
+    settings: { title: "Réglages" },
+  },
+  phase: {
+    none: "Aucune donne",
+    bidding: "Enchères",
+    dog: "Chien",
+    discard: "Écart",
+    playing: "Pli {trick} / {total}",
+    ended: "Terminée",
+    passedOut: "Donne passée",
+  },
+  resumeText: {
+    players: "{count} joueurs",
+    yourTurn: "à vous de parler",
+    otherTurn: "{player} doit parler",
+    noContract: "contrat à déterminer",
+  },
+  learn: {
+    title: "S'entraîner",
+    tabs: {
+      label: "Choix de l'exercice",
+      lessons: "Leçons",
+      playable: "Cartes jouables",
+      bidding: "Quelle enchère ?",
+      counting: "Compter un pli",
+    },
+  },
+  drill: {
+    score: "Série {streak} · record {best} · réussite {rate} %",
+    scoreFresh: "Série 0 · aucune réponse pour le moment",
+    next: "Question suivante",
+    right: "Juste !",
+    wrong: "Pas tout à fait.",
+    defensible: "Défendable.",
+    trick: "Le pli en cours",
+    hand: "Votre main",
+    playable: {
+      title: "Quelles cartes avez-vous le droit de jouer ?",
+      help: "Touchez toutes les cartes jouables, puis validez.",
+      validate: "Valider ({count})",
+      summary: "Correction carte par carte",
+      legal: "Jouable",
+      illegal: "Interdite",
+      missed: "oubliée",
+      extra: "cochée à tort",
+    },
+    allowed: {
+      follow: "Vous fournissez la couleur demandée.",
+      cut: "Sans la couleur demandée, vous devez couper.",
+      overtrump: "Vous devez surcouper quand vous le pouvez.",
+      underCut: "Vous ne pouvez pas surcouper : tout atout est permis, et il reste obligatoire.",
+      trumpUp: "À l'atout, vous devez monter quand vous le pouvez.",
+      trumpUnder: "Vous ne pouvez pas monter : tout atout est permis.",
+      discard: "Ni couleur ni atout : vous jouez la carte de votre choix.",
+      excuseLead: "L'Excuse ouvre le pli : c'est la carte suivante qui donne la couleur demandée.",
+      excuse: "L'Excuse se joue à tout moment.",
+    },
+    bidding: {
+      title: "Quelle enchère feriez-vous ?",
+      table: "Partie à {count} joueurs.",
+      opening: "Personne n'a encore annoncé de contrat.",
+      previous: "{player} a annoncé {contract}. Vous pouvez passer ou monter.",
+      pass: "Passer",
+      pending: "Le coach simule des donnes avec votre main...",
+      count: {
+        trumps: { one: "{count} atout", other: "{count} atouts" },
+        bouts: { one: "{count} bout", other: "{count} bouts" },
+        kings: { one: "{count} Roi", other: "{count} Rois" },
+      },
+      stats: "Votre main : {parts}.",
+      advice: "Conseil du coach : {contract}.",
+      choice: "Enchère",
+      success: "Contrat réussi",
+      value: "Score moyen",
+      yours: "votre choix",
+      coach: "conseil du coach",
+      best: "meilleur score moyen",
+      differ: {
+        cautiousPass: "Le coach passe par prudence : {best} réussirait {rate} fois sur 100, il en demande {threshold}. La tenter était défendable.",
+        cautious: "Le coach s'en tient à {recommended} par prudence : {best} réussirait {rate} fois sur 100, il en demande {threshold}. La tenter était défendable.",
+        overPass: "Le coach annonce {recommended} : elle réussirait {rate} fois sur 100 et il lui en suffit de {threshold}, même si passer rapporte un peu plus en moyenne.",
+        prefer: "Le coach préfère {recommended}, alors que {best} a le meilleur score moyen : les deux se discutent.",
+      },
+      near: "Votre choix rapporte presque autant que le meilleur : {gap} points d'écart en moyenne.",
+      explain: "Score moyen : points de marque gagnés ou perdus par donne, sur les donnes simulées. Passer vaut 0.",
+      reasons: "Ce que dit votre main",
+    },
+    counting: {
+      title: "Combien de points vaut ce pli ?",
+      option: "{points}",
+      summary: "Détail",
+      card: "{card} : {points}",
+      total: "Total : {points}.",
+    },
+  },
+  lesson: {
+    list: "Situations",
+    goal: "Objectif :",
+    contract: "Contrat : {contract}. Preneur : {taker}.",
+    contractYou: "Contrat : {contract}. Vous êtes le preneur.",
+    left: "Pli {trick} sur {total}, il vous reste {count} cartes.",
+    pick: "Choisissez une carte pour la jouer.",
+    reveal: "Voir le meilleur choix",
+    retry: "Recommencer",
+    pending: "Le coach compare les cartes...",
+    good: "C'est le réflexe de la leçon : {card}.",
+    tied: "{card} se défend aussi.",
+    close: "{card} coûte peu ici.",
+    weaker: "{card} est un peu moins efficace.",
+    costly: "{card} coûte cher ici.",
+    other: "La leçon conseille plutôt {cards}.",
+    shown: "La leçon conseille {cards}.",
+    or: " ou ",
+    analysis: "Analyse du coach",
+    next: "Situation suivante",
+  },
+  analysis: {
+    lesson: "Simulation du choix",
+    yours: "Votre choix",
+    inspected: "Carte examinée",
+    verdict: "Verdict",
+    best: "Meilleur choix",
+    optimal: "Excellent",
+    isBest: "C'est le meilleur choix simulé dans cette position.",
+    equivalent: "Aussi bon que {card}.",
+    better: "{card} est mieux notée ({best} contre {score}).",
+    score: "Note {score}/100",
+    meter: "Note {score} sur 100",
+    rates: "{camp} % pli pour votre camp · {card} % pour votre carte · {points} pts",
+    contract: "Votre camp gagne la donne {rate} fois sur 100.",
+    why: "Pourquoi",
+    compare: "Comparer les cartes",
+  },
+  strategy: {
+    title: "Stratégie",
+    text: "Lisez un conseil, essayez la situation, puis revenez.",
+    attack: "En attaque",
+    defense: "En défense",
+    open: "Essayer la situation",
+    habits: {
+      title: "Une habitude à la fois",
+      bid: "Avant d'enchérir : comptez les bouts, les atouts et les longues utiles.",
+      discard: "Pendant l'écart : videz une couleur courte sans toucher aux Rois ni aux bouts.",
+      defend: "En défense : chargez quand votre camp tient le pli, gardez vos têtes quand le preneur peut couper.",
+      review: "Après la donne : relisez les plis où le coach signale le plus gros écart.",
+    },
+  },
+});
