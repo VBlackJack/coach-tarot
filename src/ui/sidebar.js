@@ -52,7 +52,7 @@ function renderThinking() {
 
 function renderEstimateBars(advice) {
   return `<ul class="estimate-list">${CONTRACT_ORDER.map((contractId) => {
-    const rate = Math.round(advice.estimates[contractId].success * PERCENT);
+    const rate = displayRate(advice.estimates[contractId].success);
     const recommended = advice.recommended === contractId;
     return `
       <li class="${recommended ? "recommended" : ""}">
@@ -127,7 +127,7 @@ function renderEquivalentBadge(analysis, index) {
 
 function rateText(analysis) {
   return Number.isFinite(analysis.contractRate)
-    ? t("table.coach.rate", { rate: Math.round(analysis.contractRate * PERCENT) })
+    ? t("table.coach.rate", { rate: displayRate(analysis.contractRate) })
     : "";
 }
 

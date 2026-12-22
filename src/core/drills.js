@@ -249,14 +249,12 @@ function explainBidDifference({ best, recommended, choices }) {
     return null;
   }
   const successOf = (id) => choices.find((item) => item.id === id)?.success;
-  // Rounded down, so that a rate under its threshold never reads as reaching it.
-  const percentOf = (rate) => Math.floor(rate * 100);
   if (best !== PASS_BID && successOf(best) < BID_THRESHOLDS[best]) {
     return {
       reason: recommended === PASS_BID ? "cautiousPass" : "cautious",
       best,
       recommended,
-      rate: percentOf(successOf(best)),
+      rate: displayRate(successOf(best)),
       threshold: Math.round(BID_THRESHOLDS[best] * 100),
     };
   }
@@ -265,7 +263,7 @@ function explainBidDifference({ best, recommended, choices }) {
       reason: "overPass",
       best,
       recommended,
-      rate: percentOf(successOf(recommended)),
+      rate: displayRate(successOf(recommended)),
       threshold: Math.round(BID_THRESHOLDS[recommended] * 100),
     };
   }

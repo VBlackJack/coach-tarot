@@ -22,7 +22,7 @@ const GAME_REGIONS = ["status", "felt", "actions", "hand", "panel"];
 const FOCUS_ATTRIBUTES = ["focusKey", "action", "cardId", "mode", "index", "contract", "panel", "direction"];
 
 // A second Enter on one of these would commit a choice: the focus never falls back to them.
-const COMMITTING_ACTIONS = ["place-bid", "call-card", "drill-bid"];
+const COMMITTING_ACTIONS = ["place-bid", "call-card", "drill-bid", "ask-advice"];
 const ANNOUNCE_DELAY = 50;
 
 const renderCache = new Map();
@@ -95,12 +95,29 @@ function focusKeyOf(element) {
   return FOCUS_ATTRIBUTES.map((name) => element.dataset[name] || "").join("|");
 }
 
+// A card stays reachable when it cannot be played: the arrows keep working during the turns of the others.
 function canTakeFocus(element) {
+  if (element.classList?.contains("card-button")) {
+    return !element.disabled;
+  }
   return (
     !element.disabled &&
     element.getAttribute("aria-disabled") !== "true" &&
     !COMMITTING_ACTIONS.includes(element.dataset.action)
   );
+}
+
+function handCards(node) {
+  return Array.from(node.querySelectorAll(".hand-fan .card-button"));
+}
+
+// The card that took the place of the one just played; it also takes the tab stop of the hand.
+function neighbourCard(cards, index) {
+  const card = index < 0 ? undefined : cards[Math.min(index, cards.length - 1)];
+  if (card) {
+    tableState.focusCardId = card.dataset.cardId;
+  }
+  return card;
 }
 
 function focusMain() {
@@ -123,6 +140,7 @@ function replaceRegion(node, html) {
   const active = document.activeElement;
   const hadFocus = Boolean(active && node.contains(active) && active !== node);
   const focusKey = hadFocus ? focusKeyOf(active) : "";
+  const handIndex = hadFocus ? handCards(node).indexOf(active) : -1;
   const scrolls = new Map(
     Array.from(node.querySelectorAll("[data-scroll-key]"), (item) => [item.dataset.scrollKey, [item.scrollTop, item.scrollLeft]])
   );
@@ -145,7 +163,8 @@ function replaceRegion(node, html) {
   }
   if (hadFocus) {
     const controls = Array.from(node.querySelectorAll("button, select, summary, [tabindex]"));
-    const target = controls.find((item) => focusKeyOf(item) === focusKey) || controls.find(canTakeFocus);
+    const same = controls.find((item) => focusKeyOf(item) === focusKey);
+    const target = same || neighbourCard(handCards(node), handIndex) || controls.find(canTakeFocus);
     if (target) {
       target.focus({ preventScroll: true });
     } else {
@@ -315,15 +334,21 @@ function renderPendingConfirmation() {
       <h2 id="confirm-title">${escapeHtml(t(state.pendingConfirmation.titleKey))}</h2>
       <p id="confirm-detail">${escapeHtml(t(state.pendingConfirmation.detailKey))}</p>
       <div class="dialog-buttons">
-        <button type="button" class="ghost-button" data-action="cancel-pending">${escapeHtml(t("table.dialog.keep"))}</button>
-        <button type="button" class="danger-button" data-action="confirm-pending">${escapeHtml(t("game.ui.confirm"))}</button>
+        <button type="button" class="ghost-button" data-action="cancel-pending">${escapeHtml(t(state.pendingConfirmation.cancelKey || "table.dialog.keep"))}</button>
+        <button type="button" class="danger-button" data-action="confirm-pending">${escapeHtml(t(state.pendingConfirmation.confirmKey || "game.ui.confirm"))}</button>
       </div>
     </dialog>
   `;
 }
 
 registerActions({
-  "confirm-pending": () => confirmPendingAction(),
+  "confirm-pending": () => {
+    const coachWanted = state.pendingConfirmation?.params?.enableCoach;
+    confirmPendingAction();
+    if (coachWanted && !state.pendingConfirmation) {
+      enableCoach();
+    }
+  },
   "cancel-pending": () => cancelPendingAction(),
 });
 

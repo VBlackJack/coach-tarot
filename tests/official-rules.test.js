@@ -525,6 +525,20 @@ assert(refusing.feedback.includes("compte déjà 6 cartes"), refusing.feedback);
 refusing.selectedDiscard[0] = "spades-R";
 app.confirmDiscard();
 assert(refusing.feedback.includes("Roi de Pique"), refusing.feedback);
+// The suggestion replaces the refusal left in the action bar.
+run("state").settings.coachMode = "full";
+app.applyDiscardSuggestion();
+assert.strictEqual(refusing.feedback, "6 / 6 cartes sélectionnées pour l'écart.");
+
+// Cards are named with their article, whatever their gender.
+run("state").games.versus = refusing;
+app.toggleDiscard("spades-R");
+assert(refusing.feedback.startsWith("Le Roi de Pique ne peut pas aller à l'écart."), refusing.feedback);
+const unpicked = refusing.players[0].hand.find(
+  (entry) => entry.type === "suit" && entry.rank !== "R" && !refusing.selectedDiscard.includes(entry.id)
+);
+app.toggleDiscard(unpicked.id);
+assert(refusing.feedback.startsWith(`Impossible d'ajouter ${app.cardPhrase(unpicked)} :`), refusing.feedback);
 
 // --- half points are singular below 2
 assert.strictEqual(app.t("coach.trick.value", { count: 1.5, points: "1,5" }), "Pli de 1,5 point.");
@@ -551,5 +565,24 @@ assert.strictEqual(run("tableState.thinking"), "hint");
 run("state").mode = "home";
 run("heldCompute()");
 assert.strictEqual(run("tableState.thinking"), null);
+
+// --- the guided game computes the advice with the panel out of sight, the free game waits to be asked
+run("var queued = []; deferCompute = (compute) => queued.push(compute); hasPage = () => true;");
+run("state").settings.sidePanelCollapsed = true;
+for (const [kind, expected] of [["versus", 0], ["guided", 1]]) {
+  const unseen = deal(4);
+  unseen.kind = kind;
+  run("state").mode = kind;
+  run("state").games[kind] = unseen;
+  run("queued.length = 0");
+  app.syncTableState(unseen);
+  app.syncTableState(unseen);
+  assert.strictEqual(run("queued.length"), expected, `${kind}: bidding advice`);
+  takeContract(unseen, 0, "petite");
+  run("queued.length = 0");
+  app.takeDog();
+  app.syncTableState(unseen);
+  assert.strictEqual(run("queued.length"), expected, `${kind}: discard advice`);
+}
 
 console.log("official-rules.test.js: OK");

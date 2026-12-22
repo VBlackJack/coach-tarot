@@ -372,6 +372,13 @@ const priority = app.finalLearningInsights({
 });
 assert(priority.items.some((item) => item.includes("où l'Excuse valait mieux que la Dame de Coeur")), "cards take their article");
 
+// ---- keyboard: the focus stays in the hand ----
+const card = (disabledForNow) => ({ classList: { contains: (name) => name === "card-button" }, disabled: false, dataset: { cardId: disabledForNow }, getAttribute: () => "true" });
+assert(app.canTakeFocus(card("hearts-1")), "a card can be focused out of turn");
+assert.strictEqual(app.neighbourCard([card("a"), card("b")], 5).dataset.cardId, "b", "the neighbour of the last card");
+assert.strictEqual(app.neighbourCard([card("a")], -1), undefined);
+assert(run("COMMITTING_ACTIONS").includes("ask-advice"), "a second Enter must not ask the coach");
+
 // ---- confirmation ----
 reseed(1005);
 const running = deal(4);

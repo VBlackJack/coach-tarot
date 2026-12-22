@@ -124,7 +124,7 @@ registerMessages("fr", "content", {
     },
     longSuit: {
       title: "Ouvrir sa longue",
-      text: "En défense, rejouez votre couleur longue : le preneur finit par couper et s'use en atouts. S'il joue juste après vous, vos partenaires parlent en plus après lui.",
+      text: "En défense, rejouez votre couleur longue : le preneur finit par couper et s'use en atouts. C'est encore mieux quand il joue juste après vous : vos partenaires jouent alors après lui.",
     },
     petit: {
       title: "Sauver et chasser le Petit",

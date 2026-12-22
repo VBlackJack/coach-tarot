@@ -835,7 +835,8 @@ function saveProgress() {
 // Only the first answer of an attempt counts, and none once the answer has been shown.
 function recordLearningAttempt(analyses, selectedCardId) {
   const scenario = SCENARIOS[state.learning.scenarioIndex];
-  if (state.learning.answered || !scenario || !analyses.some((analysis) => analysis.card.id === selectedCardId)) {
+  const shown = state.learning.revealedIndex === state.learning.scenarioIndex;
+  if (state.learning.answered || shown || !scenario || !analyses.some((analysis) => analysis.card.id === selectedCardId)) {
     return;
   }
 
@@ -848,7 +849,7 @@ function recordLearningAttempt(analyses, selectedCardId) {
 }
 
 function recordLessonReveal() {
-  state.learning.answered = true;
+  state.learning.revealedIndex = state.learning.scenarioIndex;
 }
 
 // A defensible answer counts as an attempt and leaves the streak as it is.

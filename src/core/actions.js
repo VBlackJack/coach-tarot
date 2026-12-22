@@ -25,8 +25,10 @@ const NARROW_QUERY = "(max-width: 999px)";
 const COARSE_POINTER_QUERY = "(pointer: coarse)";
 const FEEDBACK_GOOD_GAP = 6;
 const FEEDBACK_FAIR_GAP = 18;
-// A click landing sooner on a bid was aimed at what stood there before the auction.
-const BID_GUARD_MS = 400;
+// A click landing sooner on a bid or a call was aimed at what stood there before.
+const DECISION_GUARD_MS = 400;
+// The same for the later clicks of a series, which the browser keeps counting while they are close.
+const REPEATED_CLICK_GUARD_MS = 900;
 // Applied by the first game, over settings still left at their default value.
 const BEGINNER_SETTINGS = { opponentSpeed: "slow", coachMode: "full", cardSize: "large", sidePanel: "coach" };
 
@@ -43,13 +45,17 @@ const tableState = {
   computed: {},
   hintPosition: "",
   requested: {},
-  auctionShownAt: 0,
+  decisionShownAt: Number.NEGATIVE_INFINITY,
 };
 
 function syncTableState(game) {
-  if (tableState.gameId === game.id) {
-    return;
+  if (tableState.gameId !== game.id) {
+    resetTableState(game);
   }
+  prepareGuidedAdvice(game);
+}
+
+function resetTableState(game) {
   Object.assign(tableState, {
     gameId: game.id,
     selectedCardId: null,
@@ -93,6 +99,18 @@ function isPanelShown() {
   return matches(NARROW_QUERY) ? tableState.sheetOpen : !state.settings.sidePanelCollapsed;
 }
 
+// The guided game gives its advice in the action bar too, so it is computed even with the panel out of sight.
+function prepareGuidedAdvice(game) {
+  if (game.kind !== "guided" || !coachAllowsHint()) {
+    return;
+  }
+  if (game.phase === "bidding" && game.bidding.currentPlayer === 0) {
+    computedAdvice(game);
+  } else if (game.phase === "discard" && game.taker === 0) {
+    computedDiscard(game);
+  }
+}
+
 // A value of the coach: returned when known, else computed after the next paint.
 function coachValue(slot, key, compute) {
   const known = tableState.computed[slot];
@@ -103,7 +121,7 @@ function coachValue(slot, key, compute) {
     tableState.computed[slot] = { key, value: compute() };
     return tableState.computed[slot].value;
   }
-  if (tableState.requested[slot] !== key && isPanelShown()) {
+  if (tableState.requested[slot] !== key && (isPanelShown() || getCurrentGame()?.kind === "guided")) {
     tableState.requested[slot] = key;
     deferCompute(() => {
       if (tableState.requested[slot] !== key) {
@@ -196,13 +214,24 @@ function gameInProgress(game) {
 
 // Holds a destructive action until the user confirms it; the dialog names what would be lost.
 function needsConfirmation(game, options, action, { params = {}, losesSheet = false } = {}) {
-  if (options.confirmed || (!losesSheet && !gameInProgress(game))) {
+  const losesDeal = gameInProgress(game);
+  if (options.confirmed || (!losesSheet && !losesDeal)) {
     return false;
   }
   cancelOpponentTimer();
   const texts = losesSheet
-    ? { titleKey: "game.ui.confirmSheetTitle", detailKey: "game.ui.confirmSheetDetail" }
-    : { titleKey: "game.ui.confirmTitle", detailKey: "game.ui.confirmDetail" };
+    ? {
+        titleKey: "game.ui.confirmSheetTitle",
+        detailKey: losesDeal ? "game.ui.confirmSheetDealDetail" : "game.ui.confirmSheetDetail",
+        confirmKey: "game.ui.confirmSheet",
+        cancelKey: "game.ui.cancelSheet",
+      }
+    : {
+        titleKey: "game.ui.confirmTitle",
+        detailKey: "game.ui.confirmDetail",
+        confirmKey: "game.ui.confirm",
+        cancelKey: "game.ui.keepDeal",
+      };
   state.pendingConfirmation = { action, params, ...texts };
   render();
   return true;
@@ -292,9 +321,15 @@ function startNewMatch(options = {}) {
   resetScrollPosition();
 }
 
-// The second click of a double click, or one too close to the start of the turn, is not a bid.
-function isStrayBidClick(event) {
-  return event?.detail > 1 || Date.now() - tableState.auctionShownAt < BID_GUARD_MS;
+// Monotonic where the platform offers it: a change of the system time must not lock the buttons.
+function clockNow() {
+  return window.performance ? window.performance.now() : Date.now();
+}
+
+// A click too close to the start of the turn was not aimed at what it lands on.
+function isStrayClick(event) {
+  const guard = event?.detail > 1 ? REPEATED_CLICK_GUARD_MS : DECISION_GUARD_MS;
+  return clockNow() - tableState.decisionShownAt < guard;
 }
 
 function placeBid(contractId, event) {
@@ -302,7 +337,7 @@ function placeBid(contractId, event) {
   if (!game || game.phase !== "bidding") {
     return;
   }
-  if (game.bidding.currentPlayer === 0 && (state.animating || isStrayBidClick(event))) {
+  if (game.bidding.currentPlayer === 0 && (state.animating || isStrayClick(event))) {
     return;
   }
 
@@ -317,9 +352,9 @@ function placeBid(contractId, event) {
   scheduleOpponents();
 }
 
-function callCard(cardId) {
+function callCard(cardId, event) {
   const game = getCurrentGame();
-  if (!game || game.phase !== "call" || game.taker !== 0 || !applyCall(game, cardId)) {
+  if (!game || game.phase !== "call" || game.taker !== 0 || isStrayClick(event) || !applyCall(game, cardId)) {
     return;
   }
   commitDeal();
@@ -347,6 +382,7 @@ function applyDiscardSuggestion() {
     if (suggestion.length) {
       game.selectedDiscard = suggestion.map((card) => card.id);
       game.inspectedIllegalCard = null;
+      game.feedback = discardSelectionText(game);
       tableState.computed.discard = { key: discardKey(game), value: game.selectedDiscard };
       saveProgress();
     }
@@ -642,21 +678,22 @@ function toggleDiscard(cardId) {
   } else if (game.selectedDiscard.length < requiredDiscard) {
     game.selectedDiscard = [...game.selectedDiscard, cardId];
   } else {
-    game.feedback = t("game.discard.full", { card: cardName(cardById(cardId)), count: requiredDiscard });
+    game.feedback = t("game.discard.full", { card: cardPhrase(cardById(cardId)), count: requiredDiscard });
     render();
     return;
   }
 
-  game.feedback = t("game.discard.selected", {
-    selected: game.selectedDiscard.length,
-    required: requiredDiscard,
-  });
+  game.feedback = discardSelectionText(game);
   saveProgress();
   render();
 }
 
+function discardSelectionText(game) {
+  return t("game.discard.selected", { selected: game.selectedDiscard.length, required: game.dogSize || 6 });
+}
+
 function discardRefusal(card) {
-  return t("game.discard.refused", { card: cardName(card), reason: discardProtectionReason(card) });
+  return t("game.discard.refused", { card: cardSubject(card), reason: discardProtectionReason(card) });
 }
 
 function confirmDiscard() {
@@ -827,6 +864,10 @@ function selectGameHint(cardId) {
 function switchScenario(index) {
   state.learning.scenarioIndex = index;
   state.learning.answered = false;
+  // A shown answer is forgotten only once another lesson is opened.
+  if (state.learning.revealedIndex !== index) {
+    state.learning.revealedIndex = null;
+  }
   state.learning.selectedCardId = null;
   state.learning.inspectedIllegalCard = null;
   state.learning.analyses = [];

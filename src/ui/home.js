@@ -257,10 +257,23 @@ function startHomeGame() {
     startFirstGame();
     return;
   }
-  if (mode === "guided" && !coachAllowsHint() && !coachAllowsReview()) {
-    state.settings.coachMode = "full";
-  }
+  const coachWanted = mode === "guided" && !coachAllowsHint() && !coachAllowsReview();
   startNewGameMode(mode);
+  if (!coachWanted) {
+    return;
+  }
+  // The setting changes with the new game: a cancelled confirmation leaves it alone.
+  if (state.pendingConfirmation) {
+    state.pendingConfirmation.params.enableCoach = true;
+  } else {
+    enableCoach();
+  }
+}
+
+function enableCoach() {
+  state.settings.coachMode = "full";
+  saveProgress();
+  render();
 }
 
 registerActions({

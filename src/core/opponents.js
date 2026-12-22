@@ -21,10 +21,12 @@ function scheduleOpponents() {
     return;
   }
   const game = getCurrentGame();
+  const userBids = game?.phase === "bidding" && game.bidding.currentPlayer === 0;
+  const userCalls = game?.phase === "call" && game.taker === 0;
+  if (userBids || userCalls) {
+    tableState.decisionShownAt = clockNow();
+  }
   if (game?.phase === "bidding") {
-    if (game.bidding.currentPlayer === 0) {
-      tableState.auctionShownAt = Date.now();
-    }
     scheduleBiddingOpponents();
     return;
   }

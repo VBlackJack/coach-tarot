@@ -379,7 +379,7 @@ assert.strictEqual(app.sanitizeStoredUserReview({ ...plain(kept), comparison: un
 
 // ---- one figure for the success rate ----
 const rated = app.biddingAdvice(dealWithHand(strongHand), 0);
-const shownRate = Math.round(rated.estimates[rated.recommended].success * 100);
+const shownRate = app.displayRate(rated.estimates[rated.recommended].success);
 assert(rated.reasons[0].includes(` ${shownRate} fois sur 100`), rated.reasons[0]);
 
 assert.deepStrictEqual(missing(), [], "every message key should exist");

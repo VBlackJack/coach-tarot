@@ -27,6 +27,7 @@ const state = {
     analyses: [],
     attempts: [],
     answered: false,
+    revealedIndex: null,
   },
   games: {
     guided: SAVED_GAMES.games.guided,

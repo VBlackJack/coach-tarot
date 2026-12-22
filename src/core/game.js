@@ -551,7 +551,7 @@ function resolveTrick(game) {
     cards: reviewCards,
     // Like the log: what the winner marks, without an Excuse that stays with its owner.
     trickPoints: marked,
-    explanation: explainTrickWinner(reviewCards, winner, game),
+    explanation: explainTrickWinner(reviewCards, winner, game, marked),
     userReview:
       game.pendingUserReview?.trickNumber === game.trickNumber
         ? {

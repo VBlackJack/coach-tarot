@@ -99,7 +99,7 @@ registerMessages("fr", "coach", {
     tied: "{Card} vaut autant que {other} : la différence est trop petite pour compter.",
     contract: "Votre camp gagne la donne {value} fois sur 100 avec {card}, {reference} fois avec {other}.",
     margin: "En moyenne, {card} donne à votre camp {value}, contre {reference} avec {other}.",
-    trick: "Votre camp remporte ce pli {value} fois sur 100 avec {card}, {reference} fois avec {other}.",
+    trick: "Dans les simulations, votre camp remporte ce pli {value} fois sur 100 avec {card}, {reference} fois avec {other}.",
     petit: "Le Petit finit dans votre camp {value} fois sur 100 avec {card}, {reference} fois avec {other}.",
     overallBest: "Sur l'ensemble des donnes simulées, {card} rapporte plus de points de marque que {other}.",
     overall: "Sur l'ensemble des donnes simulées, {card} rapporte moins de points de marque que {other}.",
@@ -125,6 +125,27 @@ registerMessages("fr", "coach", {
     },
     lastToPlay: "Vous jouez en dernier : le pli est entièrement connu.",
   },
+  before: {
+    allyHolds: {
+      you: "Avant votre carte, vous teniez le pli pour votre camp.",
+      other: "Avant votre carte, {player} tenait le pli pour votre camp.",
+    },
+    opponentHolds: {
+      you: "Avant votre carte, vous teniez le pli pour le camp adverse.",
+      other: "Avant votre carte, {player} tenait le pli pour le camp adverse.",
+    },
+    calledSuit: "Avant votre carte, le partenaire n'était pas encore connu et la couleur appelée était {suit}.",
+    longSuit: "Avant votre carte, {suit} était votre couleur longue : {count} cartes.",
+    trumpsLeft: {
+      one: "Avant votre carte, il restait au plus {count} atout chez les autres.",
+      other: "Avant votre carte, il restait au plus {count} atouts chez les autres.",
+    },
+    pointsNeeded: {
+      one: "Avant votre carte, il manquait au plus {points} point à votre camp pour gagner la donne.",
+      other: "Avant votre carte, il manquait au plus {points} points à votre camp pour gagner la donne.",
+    },
+    lastToPlay: "Vous jouiez en dernier : le pli était entièrement connu.",
+  },
   choice: {
     only: "{Played} était la seule carte autorisée.",
     best: "{Played} est le meilleur choix ici.",
@@ -136,7 +157,7 @@ registerMessages("fr", "coach", {
     overall: "Sur l'ensemble des donnes simulées, {best} rapporte plus de points de marque que {played}.",
   },
   cause: {
-    bestTakes: "{Best} gardait le pli dans votre camp, pas {played}.",
+    bestTakes: "{Best} donnait le pli à votre camp, pas {played}.",
     cut: {
       one: "Le pli est coupé par le camp adverse : {played} lui donne {points} point.",
       other: "Le pli est coupé par le camp adverse : {played} lui donne {points} points.",
@@ -150,24 +171,24 @@ registerMessages("fr", "coach", {
       other: "{Best} mettait {points} points à l'abri dans ce pli de votre camp.",
     },
     exposed: {
-      one: "Votre camp ne prend ce pli que {rate} fois sur 100 avec {played} : ses {points} point est exposé.",
-      other: "Votre camp ne prend ce pli que {rate} fois sur 100 avec {played} : ses {points} points sont exposés.",
+      one: "Dans les simulations, votre camp ne prend ce pli que {rate} fois sur 100 avec {played} : son {points} point est exposé.",
+      other: "Dans les simulations, votre camp ne prend ce pli que {rate} fois sur 100 avec {played} : ses {points} points sont exposés.",
     },
-    lost: {
-      one: "Dans les donnes simulées, votre camp ne prend jamais ce pli avec {played} : son {points} point est perdu.",
-      other: "Dans les donnes simulées, votre camp ne prend jamais ce pli avec {played} : ses {points} points sont perdus.",
+    rarely: {
+      one: "Dans les simulations, votre camp prend rarement ce pli : {played} y expose son {points} point.",
+      other: "Dans les simulations, votre camp prend rarement ce pli : {played} y expose ses {points} points.",
     },
     petit: "Le Petit finit dans votre camp {value} fois sur 100 avec {best}, contre {reference} avec {played}.",
     bigTrump: {
-      one: "{Played} est un gros atout, dépensé sur un pli qui ne contient que {points} point.",
-      other: "{Played} est un gros atout, dépensé sur un pli qui ne contient que {points} points.",
+      one: "{Played} est un gros atout, dépensé sur un pli qui ne contenait alors que {points} point.",
+      other: "{Played} est un gros atout, dépensé sur un pli qui ne contenait alors que {points} points.",
     },
     smallerTrump: "{Best} suffisait pour prendre le pli : {played} pouvait servir plus tard.",
     voidSuit: {
-      you: "Vous n'avez plus de {suit} et risquez de couper {played}.",
-      other: "{player} n'a plus de {suit} et risque de couper {played}.",
+      you: "Avant votre carte, vous n'aviez plus de {suit} : jouer {played} risquait une coupe.",
+      other: "Avant votre carte, {player} n'avait plus de {suit} : jouer {played} risquait une coupe.",
     },
-    trickRate: "Votre camp prend ce pli {value} fois sur 100 avec {best}, {reference} fois avec {played}.",
+    trickRate: "Dans les simulations, votre camp prend ce pli {value} fois sur 100 avec {best}, {reference} fois avec {played}.",
   },
   margin: {
     even: "le score juste à l'objectif",
@@ -185,11 +206,11 @@ registerMessages("fr", "coach", {
     overtrump: "Vous montez à l'atout, comme la règle le demande.",
     underTrump: "Vous jouez atout sans reprendre le pli.",
     loadAlly: {
-      you: "Vous tenez déjà le pli pour ce camp : y ajouter des points rapporte sans rendre la main.",
-      other: "{player} tient déjà le pli pour votre camp : y ajouter des points rapporte sans rendre la main.",
+      you: "Vous tenez déjà le pli pour ce camp : y ajouter des points rapporte si le pli vous reste.",
+      other: "{player} tient déjà le pli pour votre camp : y ajouter des points rapporte si le pli vous reste.",
     },
     followAlly: "Votre allié tient le pli : vous pouvez l'accompagner sans dépenser une carte forte.",
-    takeBack: "Vous reprenez le pli au {camp}, ce qui protège les points de votre camp.",
+    takeBack: "Vous reprenez le pli au {camp} pour le moment.",
     giftRoyal: "Le {camp} tient le pli : lui donner une carte à points est dangereux.",
     limitLoss: "Le camp adverse tient le pli : vous limitez les points abandonnés.",
     allyVoid: {
@@ -197,10 +218,10 @@ registerMessages("fr", "coach", {
       other: "{player} n'a plus de {suit} : gardez {card} si votre allié peut couper derrière vous.",
     },
     opponentVoid: {
-      you: "Vous n'avez plus de {suit} et risquez de couper {card}.",
-      other: "{player} n'a plus de {suit} et risque de couper {card}.",
+      you: "Vous n'avez plus de {suit} : jouer {card} risque une coupe.",
+      other: "{player} n'a plus de {suit} : jouer {card} risque une coupe.",
     },
-    boutSafe: "{Card} a de bonnes chances de rester à votre camp.",
+    boutSafe: "{Card} reste à votre camp.",
     boutUnsafe: "Jouer {card}, un bout, sans sécurité coûte très cher si le pli vous échappe.",
     royalRisk: "{Card} risque d'aller au camp adverse avec ses points.",
     bigTrick: "Le pli contient beaucoup de points : le garder dans votre camp compte vraiment.",

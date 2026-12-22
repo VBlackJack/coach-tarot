@@ -91,6 +91,17 @@ function askAdvice() {
   render();
 }
 
+// A pass is explained by the chance of the lowest contract that could be announced.
+function biddingLine(advice, estimate) {
+  if (estimate) {
+    return t("table.action.coachBid", { bid: CONTRACTS[advice.recommended].name, rate: displayRate(estimate.success) });
+  }
+  const lowest = advice.options.find((contractId) => contractId !== PASS_BID);
+  return lowest
+    ? t("table.action.coachPass", { contract: CONTRACTS[lowest].name, rate: displayRate(advice.estimates[lowest].success) })
+    : t("table.action.coachPassOnly");
+}
+
 // The coach buttons of a bidding or calling decision, and its advice in one line. The buttons never come or go
 // during the decision: a button that cannot act is only marked as such.
 function adviceContent(game, content, say) {
@@ -110,8 +121,7 @@ function adviceContent(game, content, say) {
     say(t("table.action.coachCall", { card: cardName(cardById(suggestedCall(game).cardId)) }));
   } else if (ready) {
     const estimate = known.value.estimates[known.value.recommended];
-    const params = { bid: bidFullLabel(known.value.recommended), rate: Math.round((estimate?.success || 0) * PERCENT) };
-    say(t(estimate ? "table.action.coachBid" : "table.action.coachPass", params));
+    say(biddingLine(known.value, estimate));
   } else if (wanted && game.kind === "versus") {
     say(t("table.coach.thinking"));
   }
@@ -399,7 +409,7 @@ function discardContent(game, content, say) {
       disabled: Boolean(applied) || tableState.thinking === "discard",
     });
     if (adviceInBar()) {
-      content.coach += whyButton(!applied);
+      content.coach += whyButton(!applied && game.kind === "versus");
     }
   }
   content.buttons = actionButton("confirm-discard", t("table.action.confirmDiscard", { selected: game.selectedDiscard.length, required }), {
@@ -466,7 +476,7 @@ function actionContent(game) {
 function hintLine(analysis) {
   const card = cardName(analysis.card);
   return Number.isFinite(analysis.contractRate)
-    ? t("table.action.coachLine", { card, rate: Math.round(analysis.contractRate * PERCENT) })
+    ? t("table.action.coachLine", { card, rate: displayRate(analysis.contractRate) })
     : t("table.action.coachCard", { card });
 }
 
@@ -651,7 +661,7 @@ registerActions({
   "take-dog": () => takeDog(),
   "place-bid": (element, event) => placeBid(element.dataset.contract, event),
   "announce-handful": () => announceHandful(0),
-  "call-card": (element) => callCard(element.dataset.cardId),
+  "call-card": (element, event) => callCard(element.dataset.cardId, event),
   "continue-reveal": () => continueAfterReveal(),
   "next-deal": () => startNextDeal(),
   "replay-deal": () => replayDeal(),

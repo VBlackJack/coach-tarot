@@ -181,7 +181,7 @@ assert.strictEqual(app.currentMatch().deals.length, 0);
 
 // A bid is ignored when the click was not aimed at the auction.
 let clock = 1000000;
-vm.runInContext("Date", app).now = () => clock;
+app.window.performance = { now: () => clock };
 app.setPlayerCount(4);
 const auction = state.games.versus;
 assert.strictEqual(auction.bidding.currentPlayer, 0);
@@ -192,8 +192,49 @@ assert.strictEqual(auction.bidding.history.length, 0, "too soon after the auctio
 clock += 1;
 app.placeBid("gardeSans", { detail: 2 });
 assert.strictEqual(auction.bidding.history.length, 0, "second click of a double click");
-app.placeBid("gardeSans", { detail: 1 });
+clock += 499;
+app.placeBid("gardeSans", { detail: 12 });
+assert.strictEqual(auction.bidding.history.length, 0, "still a series of clicks");
+clock += 1;
+app.placeBid("gardeSans", { detail: 13 });
 assert.strictEqual(auction.bidding.history.length, 1);
+
+// The call of a king is guarded in the same way.
+app.setPlayerCount(5, { confirmed: true });
+const five = state.games.versus;
+takeContract(app, five, 0, "garde");
+assert.strictEqual(five.phase, "call");
+app.scheduleOpponents();
+const king = app.callableCards(five, 0)[0];
+app.callCard(king, { detail: 1 });
+clock += 899;
+app.callCard(king, { detail: 2 });
+assert.strictEqual(five.phase, "call");
+clock += 1;
+app.callCard(king, { detail: 2 });
+assert.notStrictEqual(five.phase, "call");
+
+// The dialog names everything that is lost, and its buttons.
+app.setPlayerCount(4, { confirmed: true });
+takeContract(app, state.games.versus, 0, "gardeSans");
+playOut(app, state.games.versus);
+const keys = () => {
+  const { detailKey, confirmKey, cancelKey } = state.pendingConfirmation;
+  app.cancelPendingAction();
+  return [detailKey, confirmKey, cancelKey].map((key) => app.t(key));
+};
+app.startNewMatch();
+assert.deepStrictEqual(keys(), ["La feuille de score de cette partie sera effacée.", "Effacer la feuille", "Annuler"]);
+app.startNextDeal();
+takeContract(app, state.games.versus, 0, "gardeSans");
+app.startNewMatch();
+assert.deepStrictEqual(keys(), [
+  "La feuille de score de cette partie sera effacée et la donne en cours sera perdue.",
+  "Effacer la feuille",
+  "Annuler",
+]);
+app.restartCurrent();
+assert.deepStrictEqual(keys(), ["La donne en cours sera perdue.", "Abandonner la donne", "Continuer la donne"]);
 
 // The first game leaves the settings chosen on the home page.
 Object.assign(state.settings, { opponentSpeed: "fast", coachMode: "review", cardSize: "normal", sidePanel: "actions" });

@@ -258,6 +258,14 @@ lessons.app.recordLessonReveal();
 lessons.app.recordLearningAttempt(analyses, answer);
 assert.deepStrictEqual(counts(), [2, 1]);
 
+lessons.app.switchScenario(0);
+lessons.app.recordLearningAttempt(analyses, answer);
+assert.deepStrictEqual(counts(), [2, 1], "a shown answer does not count after starting again");
+lessons.app.switchScenario(1);
+lessons.app.switchScenario(0);
+lessons.app.recordLearningAttempt(analyses, answer);
+assert.deepStrictEqual(counts(), [3, 2]);
+
 // The offline cache is filled from the network, never from the HTTP cache.
 const worker = { handlers: {}, added: null };
 vm.runInNewContext(fs.readFileSync(path.join(ROOT, "service-worker.js"), "utf8"), {

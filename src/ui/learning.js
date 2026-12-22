@@ -314,7 +314,7 @@ function renderBiddingCorrection(result) {
               return `
                 <tr class="${item.id === result.choice ? "pg-chosen" : ""}">
                   <th scope="row">${cell(drillBidLabel(item.id))}${marks.length ? ` <small>${cell(marks.join(", "))}</small>` : ""}</th>
-                  <td>${item.success === null ? "-" : `${cell(Math.round(item.success * 100))} %`}</td>
+                  <td>${item.success === null ? "-" : `${cell(displayRate(item.success))} %`}</td>
                   <td>${cell(Math.round(item.value))}</td>
                 </tr>
               `;
@@ -624,8 +624,8 @@ function renderAnalysisPanel(analyses, selectedId, title, context) {
       : t("pages.analysis.better", { card: cardName(best.card), best: best.score, score: selected.score });
   const rates = (analysis) =>
     t("pages.analysis.rates", {
-      camp: Math.round((analysis.teamWinRate ?? analysis.winRate) * 100),
-      card: Math.round(analysis.winRate * 100),
+      camp: displayRate(analysis.teamWinRate ?? analysis.winRate),
+      card: displayRate(analysis.winRate),
       points: formatPoints(analysis.averageTeamSwing ?? analysis.averageSwing),
     });
   const candidateAction = context === "game" ? "select-game-hint" : "lesson-inspect";
@@ -661,7 +661,7 @@ function renderAnalysisPanel(analyses, selectedId, title, context) {
           </div>
           ${
             Number.isFinite(selected.contractRate)
-              ? `<p>${escapeHtml(t("pages.analysis.contract", { rate: Math.round(selected.contractRate * 100) }))}</p>`
+              ? `<p>${escapeHtml(t("pages.analysis.contract", { rate: displayRate(selected.contractRate) }))}</p>`
               : ""
           }
         </div>
