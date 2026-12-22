@@ -26,9 +26,6 @@ const { loadApp } = require("./helpers/load-app");
 const SEED = Number(process.env.TRUTH_SEED) || 20261222;
 const app = loadApp({ seed: SEED });
 const run = (code) => vm.runInContext(code, app);
-// Some searches stop on a time limit: with a still clock they all run their full number of worlds, and the same
-// seed gives the same deals on any machine.
-run("Date.now = () => 0");
 const REVIEWS = Number(process.env.TRUTH_REVIEWS) || 450;
 const WORLDS = 6;
 const PETIT = "trump-1";

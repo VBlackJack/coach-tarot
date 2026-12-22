@@ -45,6 +45,12 @@ function seedRandom(context, seed) {
   );
 }
 
+// Searches limited in real time would stop after a number of simulated deals that depends on the
+// machine: with a stopped clock they all run in full, and a seed gives the same deals everywhere.
+function stopClock(context) {
+  vm.runInContext("Date.now = () => 0;", context);
+}
+
 function loadApp({ localStorage, seed = DEFAULT_SEED } = {}) {
   const appNode = {};
   const sandbox = {
@@ -63,6 +69,7 @@ function loadApp({ localStorage, seed = DEFAULT_SEED } = {}) {
 
   vm.createContext(sandbox);
   seedRandom(sandbox, seed);
+  stopClock(sandbox);
   for (const script of listAppScripts()) {
     const filename = path.join(ROOT, script);
     vm.runInContext(fs.readFileSync(filename, "utf8"), sandbox, { filename });
