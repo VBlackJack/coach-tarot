@@ -1,11 +1,37 @@
 "use strict";
 
-const CACHE_NAME = "coach-tarot-v34";
+const CACHE_NAME = "coach-tarot-v35";
 const APP_ASSETS = [
   "./",
   "./index.html",
-  "./styles.css?v=34",
-  "./app.js?v=34",
+  "./styles.css?v=35",
+  "./app.js?v=35",
+  "./src/core/i18n.js?v=35",
+  "./src/locales/fr/common.js?v=35",
+  "./src/core/config.js?v=35",
+  "./src/core/cards.js?v=35",
+  "./src/content/lessons.js?v=35",
+  "./src/content/scenarios.js?v=35",
+  "./src/core/rules.js?v=35",
+  "./src/core/coach.js?v=35",
+  "./src/core/storage.js?v=35",
+  "./src/core/game.js?v=35",
+  "./src/core/state.js?v=35",
+  "./src/core/actions.js?v=35",
+  "./src/core/opponents.js?v=35",
+  "./src/ui/registry.js?v=35",
+  "./src/ui/cards.js?v=35",
+  "./src/ui/table.js?v=35",
+  "./src/ui/final.js?v=35",
+  "./src/ui/sidebar.js?v=35",
+  "./src/ui/learning.js?v=35",
+  "./src/ui/settings.js?v=35",
+  "./src/ui/navigation.js?v=35",
+  "./src/ui/home.js?v=35",
+  "./src/ui/strategy.js?v=35",
+  "./src/ui/events.js?v=35",
+  "./src/ui/render.js?v=35",
+  "./src/main.js?v=35",
   "./manifest.webmanifest",
   "./icon.svg",
 ];
@@ -38,14 +64,19 @@ self.addEventListener("fetch", (event) => {
 
   event.respondWith(
     fetch(event.request)
-      .then((response) => {
+      .then(async (response) => {
         if (response.ok) {
           const copy = response.clone();
           event.waitUntil(
             caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy)).catch(() => {})
           );
+          return response;
         }
-        return response;
+        // Redirects are passed through; error statuses fall back to the cached file when there is one.
+        if (response.type === "opaqueredirect") {
+          return response;
+        }
+        return (await caches.match(event.request)) || response;
       })
       .catch(async () => {
         const cached = await caches.match(event.request);

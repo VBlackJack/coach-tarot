@@ -1,25 +1,10 @@
 const assert = require("assert");
 const fs = require("fs");
 const path = require("path");
-const vm = require("vm");
+const { loadApp } = require("./helpers/load-app");
 
 const root = path.resolve(__dirname, "..");
-const source = fs.readFileSync(path.join(root, "app.js"), "utf8");
-
-const appNode = {};
-const sandbox = {
-  console,
-  window: {
-    setTimeout: () => 0,
-    clearTimeout: () => {},
-  },
-  document: {
-    querySelector: () => appNode,
-  },
-};
-
-vm.createContext(sandbox);
-vm.runInContext(source, sandbox);
+const sandbox = loadApp();
 
 const trainer = sandbox.window.CoachTarot;
 
@@ -520,15 +505,7 @@ assert(
 assert(fs.existsSync(path.join(root, "manifest.webmanifest")), "PWA manifest should exist");
 assert(fs.existsSync(path.join(root, "service-worker.js")), "service worker should exist");
 
-const hostileStatsSandbox = {
-  console,
-  window: {
-    setTimeout: () => 0,
-    clearTimeout: () => {},
-  },
-  document: {
-    querySelector: () => ({}),
-  },
+const hostileStatsSandbox = loadApp({
   localStorage: {
     getItem: () =>
       JSON.stringify({
@@ -542,9 +519,7 @@ const hostileStatsSandbox = {
       }),
     setItem: () => {},
   },
-};
-vm.createContext(hostileStatsSandbox);
-vm.runInContext(source, hostileStatsSandbox);
+});
 const progressHtml = hostileStatsSandbox.renderProgressPanel();
 assert(!progressHtml.includes("<img"), "progress panel should not render hostile stored HTML");
 assert(!progressHtml.includes("<script"), "progress panel should not render hostile stored scripts");
@@ -568,15 +543,7 @@ assert.strictEqual(
 
 const savedGuidedGame = trainer.createNewGame("guided", 4);
 savedGuidedGame.id = 8801;
-const savedGameSandbox = {
-  console,
-  window: {
-    setTimeout: () => 0,
-    clearTimeout: () => {},
-  },
-  document: {
-    querySelector: () => ({}),
-  },
+const savedGameSandbox = loadApp({
   localStorage: {
     getItem: () =>
       JSON.stringify({
@@ -586,9 +553,7 @@ const savedGameSandbox = {
       }),
     setItem: () => {},
   },
-};
-vm.createContext(savedGameSandbox);
-vm.runInContext(source, savedGameSandbox);
+});
 const savedHomeHtml = savedGameSandbox.renderHomeMode();
 assert(savedHomeHtml.includes("Continuer la donne"), "home should expose resumable saved games");
 assert(savedHomeHtml.includes("à vous de parler"), "saved bidding game summary should use correct French wording");
