@@ -16,68 +16,43 @@
 
 "use strict";
 
-function renderSettingsControls(options = {}) {
-  const { includeRestart = true } = options;
+const CARD_SIZES = ["normal", "large"];
+
+function renderSelect(action, labelKey, options, current) {
   return `
     <label class="control-select">
-      <span>Joueurs</span>
-      <select data-action="set-player-count">
-        ${Object.keys(PLAYER_PRESETS)
+      <span>${escapeHtml(t(labelKey))}</span>
+      <select data-action="${escapeHtml(action)}">
+        ${options
           .map(
-            (count) => `
-              <option value="${count}" ${Number(count) === state.settings.playerCount ? "selected" : ""}>${count}</option>
-            `
+            ([value, label]) =>
+              `<option value="${escapeHtml(value)}" ${String(value) === String(current) ? "selected" : ""}>${escapeHtml(label)}</option>`
           )
           .join("")}
       </select>
     </label>
-    <label class="control-select">
-      <span>Vitesse</span>
-      <select data-action="set-opponent-speed">
-        ${Object.entries(OPPONENT_SPEEDS)
-          .map(
-            ([speed, config]) => `
-              <option value="${speed}" ${speed === state.settings.opponentSpeed ? "selected" : ""}>${config.label}</option>
-            `
-          )
-          .join("")}
-      </select>
-    </label>
-    <label class="control-select">
-      <span>Niveau</span>
-      <select data-action="set-opponent-level">
-        ${Object.entries(OPPONENT_LEVELS)
-          .map(
-            ([level, config]) => `
-              <option value="${level}" ${level === state.settings.opponentLevel ? "selected" : ""}>${config.label}</option>
-            `
-          )
-          .join("")}
-      </select>
-    </label>
-    <label class="control-select">
-      <span>Coach</span>
-      <select data-action="set-coach-mode">
-        ${Object.entries(COACH_MODES)
-          .map(
-            ([mode, config]) => `
-              <option value="${mode}" ${mode === state.settings.coachMode ? "selected" : ""}>${config.label}</option>
-            `
-          )
-          .join("")}
-      </select>
-    </label>
-    <label class="control-select">
-      <span>Cartes</span>
-      <select data-action="set-card-size">
-        <option value="normal" ${state.settings.cardSize === "normal" ? "selected" : ""}>Standard</option>
-        <option value="large" ${state.settings.cardSize === "large" ? "selected" : ""}>Grandes</option>
-      </select>
-    </label>
-    ${includeRestart ? `<button class="ghost-button" data-action="restart" title="Réinitialiser le mode courant">Recommencer</button>` : ""}
+  `;
+}
+
+function renderSettingsControls(options = {}) {
+  const { includeRestart = true, includePlayerCount = true } = options;
+  const labelled = (config) => Object.entries(config).map(([value, item]) => [value, item.label]);
+  return `
+    ${includePlayerCount ? renderSelect("set-player-count", "table.settings.players", Object.keys(PLAYER_PRESETS).map((count) => [count, count]), state.settings.playerCount) : ""}
+    ${renderSelect("set-opponent-speed", "table.settings.speed", labelled(OPPONENT_SPEEDS), state.settings.opponentSpeed)}
+    ${renderSelect("set-opponent-level", "table.settings.level", labelled(OPPONENT_LEVELS), state.settings.opponentLevel)}
+    ${renderSelect("set-coach-mode", "table.settings.coach", labelled(COACH_MODES), state.settings.coachMode)}
+    ${renderSelect("set-card-size", "table.settings.cards", CARD_SIZES.map((size) => [size, t(`table.settings.size.${size}`)]), state.settings.cardSize)}
+    ${
+      includeRestart
+        ? `<button type="button" class="ghost-button" data-action="restart">${escapeHtml(t("table.settings.redeal"))}</button>
+          <button type="button" class="ghost-button" data-action="new-match">${escapeHtml(t("table.settings.newMatch"))}</button>`
+        : ""
+    }
   `;
 }
 
 registerActions({
   "restart": () => restartCurrent(),
+  "new-match": () => startNewMatch(),
 });

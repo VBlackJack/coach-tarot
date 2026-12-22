@@ -16,8 +16,18 @@
 
 "use strict";
 
+// Highest gaps between the score of the advised card and of the card played.
+const GOOD_CHOICE_GAP = 6;
+const FAIR_CHOICE_GAP = 14;
+const REVIEWED_CHOICES = 3;
+
+// Camps are public once the deal is over, which is when these functions run.
+function userWonDeal(game) {
+  return publicTeam(game, 0, 0) === game.finalScore?.winnerTeam;
+}
+
 function teamLabel(team) {
-  return team === "taker" ? "Preneur" : "Défense";
+  return t(team === "taker" ? "game.role.taker" : "game.role.defense");
 }
 
 function formatSignedPoints(points) {
@@ -25,11 +35,8 @@ function formatSignedPoints(points) {
   return `${sign}${formatPoints(Math.abs(points))}`;
 }
 
-function formatScoredPoints(rawPoints, scoredPoints) {
-  if (rawPoints === scoredPoints) {
-    return formatPoints(rawPoints);
-  }
-  return `${formatPoints(rawPoints)} (compté ${formatPoints(scoredPoints)})`;
+function pointsText(points) {
+  return t("table.units.points", { count: points, value: formatPoints(points) });
 }
 
 function userChoiceReviews(game) {
@@ -37,144 +44,68 @@ function userChoiceReviews(game) {
 }
 
 function choiceQuality(gap) {
-  if (gap <= 6) {
-    return { label: "Bon choix", className: "good", text: "Votre coup était proche du meilleur choix simulé." };
+  if (gap <= GOOD_CHOICE_GAP) {
+    return { label: t("table.choice.good"), className: "good", text: t("table.choice.goodText") };
   }
-  if (gap <= 14) {
-    return { label: "Correct", className: "ok", text: "Le coup reste défendable, mais le coach voyait une option plus forte." };
+  if (gap <= FAIR_CHOICE_GAP) {
+    return { label: t("table.choice.fair"), className: "ok", text: t("table.choice.fairText") };
   }
-  return { label: "À revoir", className: "risk", text: "Le coach détecte un écart net avec le meilleur coup simulé." };
+  return { label: t("table.choice.risk"), className: "risk", text: t("table.choice.riskText") };
 }
 
 function renderChoiceReviewItem(review) {
   const quality = choiceQuality(review.userReview.gap);
-  const bestReason = review.userReview.bestReasons?.[0] || review.userReview.bestHeadline || "Le meilleur coup simulait une meilleure suite de pli.";
+  const reason = review.userReview.bestReasons?.[0] || review.userReview.bestHeadline || "";
   return `
     <div class="choice-review ${quality.className}">
       <div class="choice-review-top">
-        <strong>Pli ${review.trickNumber}</strong>
+        <strong>${escapeHtml(t("table.choice.trick", { trick: review.trickNumber }))}</strong>
         <span>${escapeHtml(quality.label)}</span>
       </div>
       <p>${escapeHtml(quality.text)}</p>
-      <div class="choice-line">
-        <span>Joué: ${escapeHtml(cardShort(review.userReview.played))} (${review.userReview.playedScore})</span>
-        <span>Coach: ${escapeHtml(cardShort(review.userReview.best))} (${review.userReview.bestScore})</span>
-      </div>
-      <p class="choice-reason">${escapeHtml(bestReason)}</p>
-    </div>
-  `;
-}
-
-function renderFinalChoiceSummary(game) {
-  const reviews = userChoiceReviews(game);
-  if (reviews.length === 0) {
-    return `
-      <div class="final-section">
-        <h3>Vos choix</h3>
-        <p>Aucun coup du joueur n'a pu être comparé dans cette donne.</p>
-      </div>
-    `;
-  }
-
-  const closeChoices = reviews.filter((review) => review.userReview.gap <= 6).length;
-  const riskyChoices = reviews.filter((review) => review.userReview.gap > 14).length;
-  const averageGap = reviews.reduce((sum, review) => sum + Math.max(0, review.userReview.gap), 0) / reviews.length;
-  const keyReviews = [...reviews]
-    .sort((a, b) => b.userReview.gap - a.userReview.gap)
-    .slice(0, 3);
-  const bestReviews = [...reviews]
-    .sort((a, b) => a.userReview.gap - b.userReview.gap)
-    .slice(0, 3);
-
-  return `
-    <div class="final-section">
-      <h3>Vos choix</h3>
-      <div class="stat-grid final-choice-stats">
-        <div class="stat"><strong>${closeChoices}/${reviews.length}</strong><span>Proches du coach</span></div>
-        <div class="stat"><strong>${riskyChoices}</strong><span>Coups à revoir</span></div>
-        <div class="stat"><strong>${formatPoints(averageGap)}</strong><span>Écart moyen</span></div>
-        <div class="stat"><strong>${reviews.length}</strong><span>Coups analysés</span></div>
-      </div>
-      <div class="choice-review-columns">
-        <div>
-          <h4>Coups à revoir</h4>
-          <div class="choice-review-list">
-            ${keyReviews.map(renderChoiceReviewItem).join("")}
-          </div>
-        </div>
-        <div>
-          <h4>Vos meilleurs coups</h4>
-          <div class="choice-review-list">
-            ${bestReviews.map(renderChoiceReviewItem).join("")}
-          </div>
-        </div>
-      </div>
+      <p class="choice-line">${escapeHtml(
+        t("table.choice.line", { played: cardName(review.userReview.played), best: cardName(review.userReview.best) })
+      )}</p>
+      ${reason ? `<p class="choice-reason">${escapeHtml(reason)}</p>` : ""}
     </div>
   `;
 }
 
 function finalLearningInsights(game) {
   const reviews = userChoiceReviews(game);
-  const userTeam = game.players[0]?.team;
-  const userWon = userTeam === game.finalScore?.winnerTeam;
-  const riskyChoices = reviews.filter((review) => review.userReview.gap > 14);
-  const closeChoices = reviews.filter((review) => review.userReview.gap <= 6);
-  const heavyLost = [...(game.trickReviews || [])]
-    .filter((review) => playerTeam(game, review.winner) !== userTeam)
-    .sort((a, b) => (b.trickPoints || 0) - (a.trickPoints || 0))[0];
-  const heavyWon = [...(game.trickReviews || [])]
-    .filter((review) => playerTeam(game, review.winner) === userTeam)
-    .sort((a, b) => (b.trickPoints || 0) - (a.trickPoints || 0))[0];
-  const memory = cardMemorySummary(game);
-  const boutsSeen = memory.bouts.filter((bout) => bout.seen);
-  const items = [];
+  const camp = publicTeam(game, 0, 0);
+  const riskyChoices = reviews.filter((review) => review.userReview.gap > FAIR_CHOICE_GAP);
+  const closeChoices = reviews.filter((review) => review.userReview.gap <= GOOD_CHOICE_GAP);
+  const heaviest = (own) =>
+    [...(game.trickReviews || [])]
+      .filter((review) => (publicTeam(game, 0, review.winner) === camp) === own)
+      .sort((a, b) => (b.trickPoints || 0) - (a.trickPoints || 0))[0];
+  const heavyLost = heaviest(false);
+  const heavyWon = heaviest(true);
+  const items = [t(userWonDeal(game) ? "table.insight.won" : "table.insight.lost")];
 
   items.push(
-    userWon
-      ? "Votre camp a transformé suffisamment de plis importants pour gagner la donne."
-      : "Votre camp perd la donne: le bilan indique surtout les plis et décisions qui ont fait basculer l'écart."
+    reviews.length > 0
+      ? t("table.insight.choices", { close: closeChoices.length, total: reviews.length, risky: riskyChoices.length })
+      : t("table.insight.noChoice")
   );
-
-  if (reviews.length > 0) {
-    items.push(
-      `${closeChoices.length}/${reviews.length} coup(s) analysés étaient proches du coach; ${riskyChoices.length} demandent une vraie relecture.`
-    );
-  } else {
-    items.push("Aucun coup joueur n'a été comparé: jouez une donne complète avec coach actif pour obtenir une analyse personnalisée.");
-  }
-
   if (heavyLost) {
-    items.push(
-      `Le pli perdu le plus lourd est le pli ${heavyLost.trickNumber} (${formatPoints(
-        heavyLost.trickPoints || 0
-      )} pts): c'est un bon point de replay.`
-    );
+    items.push(t("table.insight.heavyLost", { trick: heavyLost.trickNumber, points: formatPoints(heavyLost.trickPoints || 0) }));
   }
   if (heavyWon) {
-    items.push(
-      `Votre camp a le mieux capitalisé au pli ${heavyWon.trickNumber} (${formatPoints(
-        heavyWon.trickPoints || 0
-      )} pts).`
-    );
+    items.push(t("table.insight.heavyWon", { trick: heavyWon.trickNumber, points: formatPoints(heavyWon.trickPoints || 0) }));
   }
-
-  if (boutsSeen.length > 0) {
-    items.push(
-      `Bouts vus: ${boutsSeen
-        .map((bout) => `${cardShort(bout.card)} par ${playerName(game, bout.player)}`)
-        .join(", ")}.`
-    );
-  }
-
   if (riskyChoices.length > 0) {
     const worst = [...riskyChoices].sort((a, b) => b.userReview.gap - a.userReview.gap)[0];
     items.push(
-      `Priorité d'entraînement: revoir le pli ${worst.trickNumber}, où ${cardShort(
-        worst.userReview.best
-      )} était nettement préféré à ${cardShort(worst.userReview.played)}.`
+      t("table.insight.priority", {
+        trick: worst.trickNumber,
+        best: cardName(worst.userReview.best),
+        played: cardName(worst.userReview.played),
+      })
     );
   } else if (reviews.length > 0) {
-    items.push("Priorité d'entraînement: continuer le comptage des atouts et des renonces, vos choix analysés sont stables.");
+    items.push(t("table.insight.stable"));
   }
 
   return {
@@ -187,43 +118,89 @@ function finalLearningInsights(game) {
   };
 }
 
-function renderFinalLearningReport(game) {
-  const report = finalLearningInsights(game);
+// The choices worth another look, the costliest first.
+function choicesToReview(game) {
+  return userChoiceReviews(game)
+    .filter((review) => review.userReview.gap > GOOD_CHOICE_GAP)
+    .sort((a, b) => b.userReview.gap - a.userReview.gap)
+    .slice(0, REVIEWED_CHOICES);
+}
+
+// The side panel holds the details when it is on screen; otherwise the summary does.
+function choicesInPanel() {
+  return (
+    !matches(NARROW_QUERY) && !state.settings.sidePanelCollapsed && coachMode() !== "none" && activeGameTab() === "coach"
+  );
+}
+
+function renderReviewedChoice(review) {
+  const { played, best, bestReasons, bestHeadline, gap } = review.userReview;
+  const reason = bestReasons?.[0] || bestHeadline || "";
+  const quality = choiceQuality(gap);
   return `
-    <div class="final-section learning-report">
-      <h3>Analyse du coach</h3>
-      <div class="stat-grid final-choice-stats">
-        <div class="stat"><strong>${report.closeChoices}/${report.analyzedChoices}</strong><span>Choix proches</span></div>
-        <div class="stat"><strong>${report.riskyChoices}</strong><span>Choix à revoir</span></div>
-        <div class="stat"><strong>${report.heavyWon ? formatPoints(report.heavyWon.trickPoints || 0) : "-"}</strong><span>Meilleur pli gagné</span></div>
-        <div class="stat"><strong>${report.heavyLost ? formatPoints(report.heavyLost.trickPoints || 0) : "-"}</strong><span>Pli perdu lourd</span></div>
+    <div class="choice-review ${quality.className}">
+      <div class="choice-review-top">
+        <strong>${escapeHtml(t("table.choice.trick", { trick: review.trickNumber }))}</strong>
+        <span>${escapeHtml(quality.label)}</span>
       </div>
-      <ul class="reason-list">
-        ${report.items.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}
-      </ul>
+      <dl class="compare-pair">
+        <div><dt>${escapeHtml(t("table.coach.played"))}</dt><dd>${renderMiniCard(played)}</dd></div>
+        <div><dt>${escapeHtml(t("table.coach.best"))}</dt><dd>${renderMiniCard(best)}</dd></div>
+      </dl>
+      ${reason ? `<p class="choice-reason">${escapeHtml(reason)}</p>` : ""}
     </div>
   `;
 }
 
-function renderFinalKeyTricks(game) {
-  const keyTricks = [...(game.trickReviews || [])]
-    .sort((a, b) => (b.trickPoints || 0) - (a.trickPoints || 0))
-    .slice(0, 3);
+function renderFinalChoices(game) {
+  const report = finalLearningInsights(game);
+  const toReview = choicesToReview(game);
+  let details = "";
+  if (toReview.length && choicesInPanel()) {
+    details = `<ul class="choice-index">${toReview
+      .map(
+        (review) =>
+          `<li>${escapeHtml(t("table.choice.trick", { trick: review.trickNumber }))} : ${escapeHtml(
+            choiceQuality(review.userReview.gap).label
+          )}</li>`
+      )
+      .join("")}</ul>`;
+  } else if (toReview.length) {
+    details = `<div class="choice-review-list">${toReview.map(renderReviewedChoice).join("")}</div>`;
+  }
   return `
-    <div class="final-section">
-      <h3>Plis clés</h3>
-      ${
-        keyTricks.length === 0
-          ? `<p>Aucun pli terminé.</p>`
-          : `<div class="log-list">${keyTricks
-              .map(
-                (review) =>
-                  `<div class="log-entry"><strong>Pli ${review.trickNumber}: ${formatPoints(review.trickPoints || 0)} pts</strong><br>${escapeHtml(review.explanation || "")}</div>`
-              )
-              .join("")}</div>`
-      }
-    </div>
+    <section class="final-section">
+      <h3>${escapeHtml(t("table.final.choices"))}</h3>
+      ${renderReasons(report.items)}
+      ${details}
+    </section>
   `;
+}
+
+// How the score of one defender is built, seen from the taker.
+function scoreLines(game) {
+  const final = game.finalScore;
+  const sign = final.success ? 1 : -1;
+  const lines = [
+    {
+      label: t("table.final.contractLine", {
+        base: CONTRACT_BASE_SCORE,
+        margin: formatPoints(Math.abs(final.delta)),
+        multiplier: final.multiplier ?? game.contract.multiplier,
+      }),
+      value: sign * final.contractScore,
+    },
+  ];
+  if (final.petitBonus) {
+    lines.push({ label: t("table.final.petit"), value: final.petitBonus });
+  }
+  if (final.handfulBonus) {
+    lines.push({ label: t("table.final.handful"), value: final.handfulBonus });
+  }
+  if (final.slamBonus) {
+    lines.push({ label: t("table.final.slam"), value: final.slamBonus });
+  }
+  return lines;
 }
 
 function renderFinalSummary(game) {
@@ -231,71 +208,54 @@ function renderFinalSummary(game) {
   if (!final) {
     return "";
   }
-
-  const winnerLabel = teamLabel(final.winnerTeam);
-  const userWon = game.players[0].team === final.winnerTeam;
-  const userScore = playerFinalScore(game, 0);
-  const takerScore = playerFinalScore(game, game.taker);
-  const defenderScore = -final.signedScore;
-  const takerPointText = formatScoredPoints(final.takerPoints, final.scoredTakerPoints ?? final.takerPoints);
-  const defensePointText = formatScoredPoints(final.defensePoints, final.scoredDefensePoints ?? final.defensePoints);
-  const scoringPointText =
-    final.takerPoints === final.scoredTakerPoints
-      ? `Il termine à ${formatPoints(final.takerPoints)}`
-      : `Il termine à ${formatPoints(final.takerPoints)}, compté ${formatPoints(final.scoredTakerPoints)} pour la marque`;
-  const takerTeam = game.players.filter((player) => player.team === "taker").map((player) => player.name).join(", ");
-  const defenseTeam = game.players.filter((player) => player.team === "defense").map((player) => player.name).join(", ");
-  const petitText = game.petitAuBout
-    ? `${playerName(game, game.petitAuBout.player)} marque le Petit au bout pour ${teamLabel(game.petitAuBout.team).toLowerCase()}.`
-    : "Pas de Petit au bout.";
-
+  const pointText =
+    final.takerPoints === (final.scoredTakerPoints ?? final.takerPoints)
+      ? formatPoints(final.takerPoints)
+      : t("table.final.counted", {
+          points: formatPoints(final.takerPoints),
+          scored: formatPoints(final.scoredTakerPoints),
+        });
+  const rows = (items) =>
+    items.map(([label, value]) => `<tr><th scope="row">${escapeHtml(label)}</th><td>${escapeHtml(value)}</td></tr>`).join("");
   return `
-    <section class="panel phase-panel final-summary">
-      <div class="panel-header">
-        <div>
-          <h2>Bilan de partie</h2>
-          <p>${escapeHtml(userWon ? "Votre camp gagne la donne." : "Votre camp perd la donne.")}</p>
-        </div>
-        <div class="top-actions">
-          <button class="primary-button" data-action="next-deal">${escapeHtml(t("game.ui.nextDeal"))}</button>
-          <button class="ghost-button" data-action="replay-deal">${escapeHtml(t("game.ui.replayDeal"))}</button>
-        </div>
-      </div>
-      <div class="panel-body">
-        <div class="final-hero ${escapeHtml(final.winnerTeam)}">
-          <div>
-            <span>Camp gagnant</span>
-            <strong>${escapeHtml(winnerLabel)}</strong>
-          </div>
-          <div>
-            <span>Votre marque</span>
-            <strong>${escapeHtml(formatSignedPoints(userScore))}</strong>
-          </div>
-        </div>
-        <div class="stat-grid final-score-grid">
-          <div class="stat"><strong>${escapeHtml(playerName(game, game.taker))}</strong><span>Preneur</span></div>
-          <div class="stat"><strong>${escapeHtml(final.contract)}</strong><span>Contrat</span></div>
-          <div class="stat"><strong>${escapeHtml(`${takerPointText} / ${formatPoints(final.target)}`)}</strong><span>Points / objectif</span></div>
-          <div class="stat"><strong>${escapeHtml(formatSignedPoints(final.delta))}</strong><span>Écart au contrat</span></div>
-          <div class="stat"><strong>${final.bouts}</strong><span>Bouts preneur</span></div>
-          <div class="stat"><strong>${escapeHtml(formatSignedPoints(final.petitBonus))}</strong><span>Petit au bout</span></div>
-          <div class="stat"><strong>${escapeHtml(formatSignedPoints(final.handfulBonus))}</strong><span>Poignées</span></div>
-          <div class="stat"><strong>${escapeHtml(defensePointText)}</strong><span>Points défense</span></div>
-          <div class="stat"><strong>${escapeHtml(formatSignedPoints(takerScore))}</strong><span>Marque preneur</span></div>
-          <div class="stat"><strong>${escapeHtml(formatSignedPoints(defenderScore))}</strong><span>Chaque défenseur</span></div>
-        </div>
-        <div class="final-section">
-          <h3>Lecture de la donne</h3>
-          <p>Le preneur devait atteindre ${formatPoints(final.target)} points avec ${final.bouts} bout(s). ${escapeHtml(scoringPointText)}, soit ${escapeHtml(formatSignedPoints(final.delta))} point(s) par rapport au contrat. ${escapeHtml(petitText)}</p>
-          <div class="team-summary">
-            <span><strong>Preneur</strong>${escapeHtml(takerTeam || "-")}</span>
-            <span><strong>Défense</strong>${escapeHtml(defenseTeam || "-")}</span>
-          </div>
-        </div>
-        ${renderFinalKeyTricks(game)}
-        ${renderFinalLearningReport(game)}
-        ${renderFinalChoiceSummary(game)}
-      </div>
-    </section>
+    <div class="final-summary" data-scroll-key="summary" tabindex="0" role="region" aria-label="${escapeHtml(t("table.final.title"))}">
+      <h2>${escapeHtml(t("table.final.title"))}</h2>
+      <p class="final-result ${userWonDeal(game) ? "won" : "lost"}">${escapeHtml(
+        t("table.final.result", { score: formatSignedPoints(playerFinalScore(game, 0)) })
+      )}</p>
+      <p>${escapeHtml(
+        tSeat(final.success ? "table.final.made" : "table.final.failed", game.taker, {
+          player: playerName(game, game.taker),
+          contract: final.contract,
+          points: pointsText(Math.abs(final.delta)),
+        })
+      )}</p>
+      <dl class="final-facts">
+        <div><dt>${escapeHtml(t("table.final.winner"))}</dt><dd>${escapeHtml(teamLabel(final.winnerTeam))}</dd></div>
+        <div><dt>${escapeHtml(t("table.final.points"))}</dt><dd>${escapeHtml(pointText)}</dd></div>
+        <div><dt>${escapeHtml(t("table.score.target"))}</dt><dd>${escapeHtml(
+          t("table.score.targetFor", { count: final.bouts, target: final.target })
+        )}</dd></div>
+      </dl>
+      <section class="final-section">
+        <h3>${escapeHtml(t("table.final.breakdown"))}</h3>
+        <table class="final-table"><tbody>${rows(
+          scoreLines(game)
+            .map((line) => [line.label, formatSignedPoints(line.value)])
+            .concat([[t("table.final.perDefender"), formatSignedPoints(final.signedScore)]])
+        )}</tbody></table>
+      </section>
+      <section class="final-section">
+        <h3>${escapeHtml(t("table.final.seats"))}</h3>
+        <table class="final-table"><tbody>${rows(
+          game.players.map((_, seat) => [
+            t("table.final.seatLine", { player: playerName(game, seat), role: roleLabel(game, seat) }),
+            formatSignedPoints(playerFinalScore(game, seat)),
+          ])
+        )}</tbody></table>
+      </section>
+      ${renderComparison(game)}
+      ${renderFinalChoices(game)}
+    </div>
   `;
 }

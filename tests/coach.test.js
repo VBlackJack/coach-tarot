@@ -205,6 +205,86 @@ for (const game of [played]) {
 assert.deepStrictEqual(plain(state.stats), statsBefore, "comparison deals are never recorded");
 assert.deepStrictEqual(plain(state.matches || null), matchesBefore);
 
+// ---- the Excuse ----
+function position(hands, trick, trickNumber, tricksWon = []) {
+  const game = app.createNewGame("test", 4);
+  game.phase = "playing";
+  game.taker = 1;
+  game.players.forEach((player, seat) => {
+    Object.assign(player, { team: seat === 1 ? "taker" : "defense", tricks: tricksWon[seat] || 0 });
+    player.hand = (hands[seat] || []).map(app.cardById);
+  });
+  game.trick = trick.map(([player, id]) => ({ player, card: app.cardById(id) }));
+  game.trickNumber = trickNumber;
+  game.currentPlayer = 0;
+  return game;
+}
+const excuseReasons = (game) => app.analyzeCandidate(game, 0, app.cardById("excuse"));
+const falseBeforeLast = /dangereux|sans sécurité|risque d'aller|ajouter des points|peut être coupée|passe dans l'autre camp/;
+for (const trick of [[[1, "hearts-R"]], [[2, "hearts-R"]], [[1, "trump-9"]]]) {
+  const analysis = excuseReasons(position([["excuse", "clubs-2"]], trick, 5, [1, 2, 1, 0]));
+  assert(!falseBeforeLast.test(analysis.reasons.map((reason) => reason.text).join(" ")), "the Excuse stays with its camp");
+  assert(!analysis.reasons.some((reason) => reason.sign === -1));
+}
+const lastTrick = excuseReasons(position([["excuse"]], [[1, "hearts-R"]], 18, [8, 6, 3, 0]));
+assert(lastTrick.reasons.some((reason) => reason.sign === -1 && reason.text.includes("passe dans l'autre camp")));
+
+// ---- the Excuse closing a slam, and sentences about the user ----
+const slamGame = position([], [], 18, [17, 0, 0, 0]);
+const cardsOf = (ids) => ids.map((id, player) => ({ player, card: app.cardById(id) }));
+const slamTrick = cardsOf(["excuse", "hearts-R", "hearts-2", "hearts-3"]);
+const slamText = app.explainTrickWinner(slamTrick, 0, slamGame);
+assert(slamText.startsWith("Vous gagnez avec l'Excuse"), slamText);
+const userTrick = app.explainTrickWinner(cardsOf(["hearts-R", "hearts-1", "hearts-2", "hearts-3"]), 0, slamGame);
+assert(userTrick.startsWith("Vous gagnez avec le Roi"), userTrick);
+assert(!app.explainTrickWinner(cardsOf(["hearts-1", "hearts-R", "hearts-2", "hearts-3"]), 1, slamGame).startsWith("Vous"));
+const localeSource = fs.readFileSync(path.join(ROOT, "src/locales/fr/coach.js"), "utf8");
+for (const [text] of localeSource.matchAll(/"[^"\n]*"/g)) {
+  assert(!/\(s\)|[^ ]:( |"$)/.test(text), `typography: ${text}`);
+}
+assert.strictEqual(app.tSeat("coach.trick.plain", 0, { points: 1 }).startsWith("Vous gagnez"), true);
+const noBoutReasons = app.biddingAdvice(dealWithHand(weakHand), 0).reasons.join(" ");
+assert(!/Aucun|sans bout|: 0|dont 0/.test(noBoutReasons), noBoutReasons);
+
+// ---- the same hand gets the same simulation whatever the auction ----
+const before = app.biddingAdvice(dealWithHand(callHand.concat("hearts-1", "hearts-2", "clubs-1")), 0);
+const afterBid = dealWithHand(callHand.concat("hearts-1", "hearts-2", "clubs-1"));
+afterBid.leader = before && afterBid.leader;
+const beforeBid = dealWithHand(afterBid.players[0].hand.map((card) => card.id));
+beforeBid.leader = afterBid.leader;
+const first = app.biddingAdvice(beforeBid, 0);
+afterBid.bidding.highestContractId = "petite";
+assert.deepStrictEqual(plain(app.biddingAdvice(afterBid, 0).estimates), plain(first.estimates));
+
+// ---- a Garde already announced ----
+const estimates = (sans, contre, value = 100) => ({
+  petite: { success: 0.9, value: 50 },
+  garde: { success: 0.85, value: 80 },
+  gardeSans: { success: sans, value },
+  gardeContre: { success: contre, value: value - 1 },
+});
+const decide = (values, highest) =>
+  run("(e, o) => contractForEstimates(e, BID_THRESHOLDS, 0, o)")(values, app.nextContractOptions(highest));
+assert.strictEqual(decide(estimates(0.73, 0.4), null), "garde");
+assert.strictEqual(decide(estimates(0.73, 0.4), "petite"), "garde");
+assert.strictEqual(decide(estimates(0.73, 0.4), "garde"), "gardeSans");
+assert.strictEqual(decide(estimates(0.65, 0.4), "garde"), "gardeSans");
+assert.strictEqual(decide(estimates(0.64, 0.4), "garde"), "garde", "too low: the Garde stays out of reach, so pass");
+assert.strictEqual(decide(estimates(0.73, 0.4, -5), "garde"), "garde", "a negative average is not forced");
+assert.strictEqual(decide(estimates(0.73, 0.81), "gardeSans"), "gardeContre");
+assert.strictEqual(decide(estimates(0.73, 0.79), "gardeSans"), "garde");
+const forcedGame = dealWithHand(hugeHand);
+forcedGame.bidding.highestContractId = "garde";
+const forcedAdvice = app.biddingAdvice(forcedGame, 0);
+assert.strictEqual(forcedAdvice.recommended, "gardeContre");
+assert(forcedAdvice.reasons.some((reason) => reason.includes("impose un contrat plus haut")));
+
+// ---- comparison without the first deal ----
+const unknownDeal = { ...played, initialDeal: null };
+const empty = app.createCoachComparison(unknownDeal);
+assert.strictEqual(empty.step(), false);
+assert.strictEqual(empty.result(), null);
+
 assert.deepStrictEqual(missing(), [], "every message key should exist");
 
 console.log("coach.test.js: OK");

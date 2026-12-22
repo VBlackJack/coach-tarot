@@ -142,6 +142,16 @@ assert.strictEqual(app.currentMatch().dealNumber, 1);
 // Nothing to lose: the dog test deal starts at once and stays off the sheet.
 app.activateDogTestDeal();
 assert.strictEqual(state.pendingConfirmation, null);
-assert.strictEqual(state.games.versus.testDeal, "dog-easter-egg");
+const testDeal = state.games.versus;
+assert.strictEqual(testDeal.testDeal, "dog-easter-egg");
+const counted = state.stats.gamesFinished;
+takeContract(app, testDeal, 0, "gardeSans");
+if (testDeal.phase === "call") {
+  assert(app.applyCall(testDeal, app.callableCards(testDeal, 0)[0]));
+}
+playOut(app, testDeal);
+assert.strictEqual(testDeal.phase, "ended");
+assert.strictEqual(state.stats.gamesFinished, counted, "the test deal is not a statistic");
+assert.strictEqual(app.currentMatch().deals.length, 0);
 
 console.log("match.test.js: OK");

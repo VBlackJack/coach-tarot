@@ -176,14 +176,17 @@ assert.deepStrictEqual(ids(forced.shownDiscard).sort(), trumps(2, 5).sort(), "di
 // --- 7: five players
 const courts = (rank) => ["spades", "hearts", "diamonds", "clubs"].map((name) => `${name}-${rank}`);
 const rankCases = [
-  [[], "R"],
-  [courts("R"), "D"],
-  [[...courts("R"), ...courts("D")], "C"],
-  [[...courts("R"), ...courts("D"), ...courts("C")], "V"],
+  [[], courts("R")],
+  [courts("R"), [...courts("D"), ...courts("R")]],
+  [[...courts("R"), ...courts("D")], [...courts("C"), ...courts("R")]],
+  [[...courts("R"), ...courts("D"), ...courts("C")], [...courts("V"), ...courts("R")]],
+  // A queen already held is not offered once the four kings are.
+  [[...courts("R"), "hearts-D"], [...courts("D").filter((id) => id !== "hearts-D"), ...courts("R")]],
 ];
-for (const [held, rank] of rankCases) {
-  const game = deal(5, { hands: { 0: held } });
-  assert.deepStrictEqual(Array.from(app.callableCards(game, 0)).sort(), courts(rank).sort());
+for (const [held, callable] of rankCases) {
+  const game = deal(5);
+  game.players[0].hand = held.map(card);
+  assert.deepStrictEqual(Array.from(app.callableCards(game, 0)).sort(), [...callable].sort());
 }
 
 const calling = () => {
@@ -366,6 +369,64 @@ assert.deepStrictEqual(
 );
 assert.strictEqual(app.scoringTakerPoints(40.5, 41), 40);
 assert.strictEqual(app.scoringTakerPoints(41.5, 41), 42);
+
+// --- the secret partner: nothing written depends on who it is
+function secretTrick(partner) {
+  const hands = [
+    ["spades-1", "clubs-1"],
+    ["excuse", "clubs-2"],
+    ["spades-R", "clubs-3"],
+    ["spades-3", "clubs-4"],
+    ["spades-4", "clubs-5"],
+  ];
+  const teams = hands.map((_, seat) => (seat === 0 || seat === partner ? "taker" : "defense"));
+  const game = endGame({ hands, teams, totalTricks: 3 });
+  game.calledCard = card("hearts-R");
+  game.calledPlayer = partner;
+  game.partnerRevealed = false;
+  game.players[1].won.push(card("diamonds-1"));
+  game.players[1].points = 0.5;
+  playTrick(game, [[0, "spades-1"], [1, "excuse"], [2, "spades-R"], [3, "spades-3"], [4, "spades-4"]]);
+  return game;
+}
+const written = (game) =>
+  plain([game.log, game.feedback, game.trickReviews, game.players.map((player) => player.points)]);
+const withSeat2 = secretTrick(2);
+const withSeat3 = secretTrick(3);
+assert.deepStrictEqual(written(withSeat2), written(withSeat3));
+assert.strictEqual(withSeat2.pendingExcuseCompensations.length, 1, "the debt waits");
+for (const game of [withSeat2, withSeat3]) {
+  game.players[game.currentPlayer].hand.push(card("hearts-R"));
+  assert(app.playCard(game, game.currentPlayer, "hearts-R"));
+  assert.strictEqual(game.pendingExcuseCompensations.length, 0, "settled when the called card shows");
+}
+
+// --- what the user is told after another taker's discard
+function revealedDiscard(holder) {
+  const game = deal(5, { hands: { [holder]: ["hearts-R"] } });
+  takeContract(game, 1, "petite");
+  game.phase = "call";
+  assert(app.applyCall(game, "hearts-R"));
+  assert(app.completeReveal(game));
+  return game.feedback;
+}
+assert(revealedDiscard(0).includes("partenaire secret"));
+assert(revealedDiscard(2).includes("Vous jouez en défense"));
+
+// --- why a card cannot be discarded
+assert.strictEqual(app.discardProtectionReason(card("spades-R")), "Un roi ou un bout ne va jamais à l'écart.");
+assert.strictEqual(app.discardProtectionReason(card("excuse")), "Un roi ou un bout ne va jamais à l'écart.");
+assert(app.discardProtectionReason(card("trump-5")).includes("pas assez d'autres cartes"));
+
+// --- "Vous" takes the second person
+const spoken = deal(4);
+assert(app.applyBid(spoken, "pass"));
+assert.strictEqual(spoken.log[0], "Vous passez.");
+assert(app.applyBid(spoken, "pass"));
+assert.strictEqual(spoken.log[0], "Est passe.");
+assert(spoken.log.some((entry) => entry.includes("Vous entamerez")));
+assert(petitSec.feedback.startsWith("Petit sec chez "));
+assert(deal(4, { hands: { 0: petitSecHands[2] } }).feedback.startsWith("Vous avez le petit sec"));
 
 // --- public score never counts what the viewer cannot see
 const secret = deal(4);

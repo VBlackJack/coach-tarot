@@ -55,11 +55,19 @@ const PROGRAM_BID_THRESHOLDS = {
   4: { petite: 0.31, garde: 0.5, gardeSans: 0.75, gardeContre: 0.9 },
   5: { petite: 0.55, garde: 0.68, gardeSans: 0.85, gardeContre: 0.97 },
 };
+// When the auction has removed the Garde, the two higher contracts are tried from a lower success rate (0.65 and
+// 0.80 for the advice), provided their average score is positive.
+const FORCED_BID_EASING = { gardeSans: 0.1, gardeContre: 0.05 };
+const ROUNDING_MARGIN = 1e-9;
 const PROFILE_BID_SHIFT = { player: 0, prudent: -0.04, aggressive: 0.06, defender: -0.02 };
 // Below this static strength a program player passes without simulating.
 const CLEAR_PASS_STRENGTH = { 3: 30, 4: 27, 5: 18 };
-const ADVICE_WORLDS = 400;
-const ADVICE_MAX_MS = 110;
+// The advice stops on this number of worlds, so that a hand always gets the same one: the success rate is then
+// known to about 8 points either way (95 %). The time limit is only a guard for a very slow machine.
+const ADVICE_WORLDS = 160;
+const ADVICE_MAX_MS = 1000;
+// Time limit of a program player's bid.
+const PROGRAM_BID_MAX_MS = 110;
 const ADVICE_CACHE_LIMIT = 40;
 const RATE_STEP = 5;
 const DISCARD_MAX_MS = 110;
@@ -209,20 +217,25 @@ function explainTrickWinner(entries, winner, game) {
 
   const params = {
     player: playerName(game, winner),
-    card: cardName(winningEntry.card),
+    card: cardPhrase(winningEntry.card),
     suit: lead.suitName,
     points,
   };
+  const say = (key) => tSeat(`coach.trick.${key}`, winner, params);
+  // In a slam, the Excuse takes the last trick although another card ranks higher.
+  if (winningEntry.player !== winner && entries.some((entry) => entry.player === winner && entry.card.type === "excuse")) {
+    return say("excuseSlam");
+  }
   if (winningEntry.card.type === "trump" && lead.type === "suit") {
-    return t("coach.trick.cut", params);
+    return say("cut");
   }
   if (winningEntry.card.type === "trump") {
-    return t("coach.trick.highestTrump", params);
+    return say("highestTrump");
   }
   if (trumps.length === 0) {
-    return t("coach.trick.highestCard", params);
+    return say("highestCard");
   }
-  return t("coach.trick.plain", params);
+  return say("plain");
 }
 
 // "le Roi de Coeur", "la Dame de Pique", "l'Atout 5".
@@ -260,12 +273,12 @@ function analyzeCandidate(game, playerIndex, card) {
   }
 
   const lead = findLeadCard(game.trick);
-  const currentWinner = getWinningEntry(game.trick);
+  const currentWinner = game.trick.length ? trickWinner(game) : null;
   const myCamp = seatTeam(game, playerIndex, playerIndex);
   const currentWinnerTeam = currentWinner ? seatTeam(game, playerIndex, currentWinner.player) : null;
   const trickValue = pointsOf(game.trick.map((entry) => entry.card));
-  const winsNow = wouldCurrentlyWin(game, playerIndex, card);
-  const afterWinner = winnerAfterCard(game, playerIndex, card);
+  const afterWinner = trickWinner(game, [...game.trick, { player: playerIndex, card }]);
+  const winsNow = afterWinner?.player === playerIndex;
   const winningTeamAfter = afterWinner ? seatTeam(game, playerIndex, afterWinner.player) : null;
   const teamWinNow = winsNow || (isKnownCamp(myCamp) && winningTeamAfter === myCamp);
   const allyIsWinning = Boolean(
@@ -278,11 +291,24 @@ function analyzeCandidate(game, playerIndex, card) {
     const camp = seatTeam(game, playerIndex, index);
     return isKnownCamp(myCamp) && isKnownCamp(camp) && camp !== myCamp;
   });
-  const swing = trickValue + card.points;
+  // The Excuse stays with its camp, except in the last trick: it then changes camp, unless it wins a slam or the
+  // other camp is making one.
+  const isExcuse = card.type === "excuse";
+  const lastTrick = game.trickNumber === totalTricksOf(game);
+  const excuseSlam = isExcuse && lastTrick && winsNow;
+  const slamAgainst = game.trickNumber > 1 && campTricks(game, playerTeam(game, playerIndex)) === 0 && !teamWinNow;
+  const excuseMoves = isExcuse && lastTrick && !excuseSlam && !slamAgainst;
+  const excuseKept = isExcuse && !excuseMoves && !excuseSlam;
+  const pointsAtStake = isExcuse ? 0 : card.points;
+  const swing = trickValue + pointsAtStake;
   const teamWinRate = teamWinNow ? 1 : 0;
   const attackedDefense = myCamp === "defense" && currentWinnerTeam === "taker";
   const reasons = [];
-  const note = (sign, key, params) => reasons.push({ sign, text: t(`coach.reason.${key}`, params) });
+  // `seat` is given for a sentence about a player, which reads differently for the user.
+  const note = (sign, key, params, seat) => {
+    const message = `coach.reason.${key}`;
+    reasons.push({ sign, text: seat === undefined ? t(message, params) : tSeat(message, seat, params) });
+  };
   let score = 45 + (winsNow ? 25 : 0) + teamWinRate * 14;
   const averageSwing = winsNow ? swing : -swing * 0.5;
   const averageTeamSwing = teamWinNow ? swing : -swing * 0.5;
@@ -329,10 +355,10 @@ function analyzeCandidate(game, playerIndex, card) {
     }
   }
 
-  if (allyIsWinning && teamWinNow) {
+  if (allyIsWinning && teamWinNow && !isExcuse) {
     if (card.points >= ROYAL_POINTS) {
       score += 18;
-      note(1, "loadAlly", { player: playerName(game, currentWinner.player) });
+      note(1, "loadAlly", { player: playerName(game, currentWinner.player) }, currentWinner.player);
     } else if (!winsNow) {
       score += 5;
       note(1, "followAlly");
@@ -344,7 +370,7 @@ function analyzeCandidate(game, playerIndex, card) {
     if (teamWinNow) {
       score += attackedDefense ? 14 : 10;
       note(1, "takeBack", { camp });
-    } else if (card.points >= ROYAL_POINTS) {
+    } else if (pointsAtStake >= ROYAL_POINTS) {
       score -= attackedDefense ? 16 : 12;
       note(-1, "giftRoyal", { camp });
     } else if (card.points <= LOW_POINTS) {
@@ -355,15 +381,15 @@ function analyzeCandidate(game, playerIndex, card) {
 
   if (lead?.type === "suit" && allyCutters.length > 0 && card.type === "trump" && card.strength >= 14 && !winsNow) {
     score -= 8;
-    note(-1, "allyVoid", { player: playerName(game, allyCutters[0]), suit: lead.suitName });
+    note(-1, "allyVoid", { player: playerName(game, allyCutters[0]), suit: lead.suitName }, allyCutters[0]);
   }
 
-  if (lead?.type === "suit" && opponentCutters.length > 0 && card.points >= ROYAL_POINTS && !winsNow) {
+  if (lead?.type === "suit" && opponentCutters.length > 0 && pointsAtStake >= ROYAL_POINTS && !winsNow) {
     score -= 8;
-    note(-1, "opponentVoid", { player: playerName(game, opponentCutters[0]), suit: lead.suitName });
+    note(-1, "opponentVoid", { player: playerName(game, opponentCutters[0]), suit: lead.suitName }, opponentCutters[0]);
   }
 
-  if (card.bout) {
+  if (card.bout && !isExcuse) {
     if (teamWinNow && teamWinRate >= 0.65) {
       score += 4;
       note(1, "boutSafe");
@@ -373,7 +399,7 @@ function analyzeCandidate(game, playerIndex, card) {
     }
   }
 
-  if (card.points >= ROYAL_POINTS && !teamWinNow) {
+  if (pointsAtStake >= ROYAL_POINTS && !teamWinNow) {
     score -= 13;
     note(-1, "royalRisk");
   }
@@ -383,7 +409,12 @@ function analyzeCandidate(game, playerIndex, card) {
     note(1, "bigTrick");
   }
 
-  if (card.type === "excuse") {
+  if (excuseSlam) {
+    note(1, "excuseSlam");
+  } else if (excuseMoves) {
+    score -= 18;
+    note(-1, "excuseLast");
+  } else if (excuseKept) {
     score -= game.trick.length <= 1 ? 8 : 2;
     note(0, "excuse");
   }
@@ -402,7 +433,7 @@ function analyzeCandidate(game, playerIndex, card) {
     averageSwing,
     averageTeamSwing,
     reasons,
-    headline: buildHeadline(card, winsNow, teamWinNow, averageTeamSwing),
+    headline: buildHeadline(card, winsNow, teamWinNow, averageTeamSwing, card.bout && !excuseKept),
     currentWinner: currentWinner?.player,
     currentWinnerTeam,
     winningTeamAfter,
@@ -411,7 +442,7 @@ function analyzeCandidate(game, playerIndex, card) {
   };
 }
 
-function buildHeadline(card, winsNow, teamWinNow, averageTeamSwing) {
+function buildHeadline(card, winsNow, teamWinNow, averageTeamSwing, atRisk) {
   const key =
     teamWinNow && !winsNow
       ? "helps"
@@ -419,7 +450,7 @@ function buildHeadline(card, winsNow, teamWinNow, averageTeamSwing) {
         ? "takes"
         : averageTeamSwing > 2.5
           ? "gains"
-          : card.bout
+          : atRisk
             ? "careful"
             : "playable";
   return t(`coach.headline.${key}`, { card: cardName(card) });
@@ -602,7 +633,8 @@ function adjustAnalysisForProfile(game, playerIndex, analyses) {
     if (profile.id === "aggressive" && analysis.card.type === "trump" && analysis.card.strength >= 15) {
       analysis.score += 3;
     }
-    if (profile.id === "prudent" && analysis.card.bout && analysis.teamWinRate < 0.75) {
+    const exposed = analysis.card.bout && analysis.card.type !== "excuse";
+    if (profile.id === "prudent" && exposed && analysis.teamWinRate < 0.75) {
       analysis.score -= 10;
     }
     if (
@@ -689,7 +721,30 @@ function calibratedEstimates(estimates, playerCount) {
 }
 
 // Highest contract whose success rate is high enough. The two contracts without the dog must also pay more.
-function contractForEstimates(estimates, thresholds = BID_THRESHOLDS, shift = 0) {
+function isForcedAuction(options) {
+  return options.length > 0 && !options.includes("garde");
+}
+
+// Contract worth taking above a Garde already announced, or null.
+function forcedContract(estimates, thresholds, shift, options) {
+  const reaches = (id) =>
+    options.includes(id) &&
+    estimates[id].value > 0 &&
+    estimates[id].success >= thresholds[id] - FORCED_BID_EASING[id] - shift - ROUNDING_MARGIN;
+  const sans = reaches("gardeSans");
+  if (reaches("gardeContre") && (!sans || estimates.gardeContre.value > estimates.gardeSans.value)) {
+    return "gardeContre";
+  }
+  return sans ? "gardeSans" : null;
+}
+
+function contractForEstimates(estimates, thresholds = BID_THRESHOLDS, shift = 0, options = CONTRACT_ORDER) {
+  if (isForcedAuction(options)) {
+    const forced = forcedContract(estimates, thresholds, shift, options);
+    if (forced) {
+      return forced;
+    }
+  }
   const reaches = (id) => estimates[id].success >= thresholds[id] - shift;
   if (reaches("gardeContre") && estimates.gardeContre.value > estimates.gardeSans.value) {
     return "gardeContre";
@@ -731,19 +786,20 @@ function chooseOpponentBid(game, playerIndex) {
 
   const level = programLevel();
   const playerCount = game.players.length;
-  const estimates = estimatesFor(game, playerIndex, { worlds: level.bidWorlds, maxMs: ADVICE_MAX_MS });
+  const estimates = estimatesFor(game, playerIndex, { worlds: level.bidWorlds, maxMs: PROGRAM_BID_MAX_MS });
   const shift =
     (PROFILE_BID_SHIFT[player.profile?.id] || 0) +
     level.bidShift +
     (Math.random() - 0.5) * level.bidNoise;
-  const desired = contractForEstimates(estimates, PROGRAM_BID_THRESHOLDS[playerCount], shift);
-  return nextContractOptions(game.bidding.highestContractId).includes(desired) ? desired : PASS_BID;
+  const options = nextContractOptions(game.bidding.highestContractId);
+  const desired = contractForEstimates(estimates, PROGRAM_BID_THRESHOLDS[playerCount], shift, options);
+  return options.includes(desired) ? desired : PASS_BID;
 }
 
 function handWeakness(hand, playerCount) {
   const trumps = hand.filter((card) => card.type === "trump");
   if (!hand.some((card) => card.bout)) {
-    return t("coach.bid.noBout");
+    return t("coach.bid.noBout", { target: targetForBouts(0) });
   }
   if (trumps.length < hand.length * SHORT_TRUMP_SHARE) {
     return t("coach.bid.fewTrumps");
@@ -768,11 +824,17 @@ function biddingReasons(game, hand, advice) {
   const high = trumps.filter((card) => card.strength >= HIGH_TRUMP).length;
   const quoted = advice.recommended === PASS_BID ? "petite" : advice.recommended;
   const rate = Math.round((advice.estimates[quoted].success * 100) / RATE_STEP) * RATE_STEP;
-  const reasons = [
-    t("coach.bid.success", { contract: CONTRACTS[quoted].name, rate }),
-    t(bouts ? "coach.bid.bouts" : "coach.bid.noBoutTarget", { count: bouts, target: targetForBouts(bouts) }),
-    t("coach.bid.trumps", { count: trumps.length, high, strength: HIGH_TRUMP }),
-  ];
+  const reasons = [t("coach.bid.success", { contract: CONTRACTS[quoted].name, rate })];
+  if (bouts) {
+    reasons.push(t("coach.bid.bouts", { count: bouts, target: targetForBouts(bouts) }));
+  }
+  if (trumps.length) {
+    const key = high ? "coach.bid.trumpsHigh" : "coach.bid.trumps";
+    reasons.push(t(key, { count: trumps.length, high, strength: HIGH_TRUMP }));
+  }
+  if (isForcedAuction(advice.options) && advice.recommended !== PASS_BID) {
+    reasons.push(t("coach.bid.forced", { contract: CONTRACTS[advice.recommended].name }));
+  }
   const weakness = handWeakness(hand, game.players.length);
   if (weakness) {
     reasons.push(weakness);
@@ -786,13 +848,9 @@ function biddingReasons(game, hand, advice) {
 // Called at every render: the simulation is kept for each hand and auction state.
 function biddingAdvice(game, playerIndex = 0) {
   const hand = game.players[playerIndex].hand;
-  const key = [
-    game.players.length,
-    playerIndex,
-    game.leader,
-    game.bidding.highestContractId,
-    ...hand.map((card) => card.id),
-  ].join("|");
+  // The simulation depends on the hand and the table, not on the auction: the seed leaves the auction out.
+  const handKey = [game.players.length, playerIndex, game.leader, ...hand.map((card) => card.id)].join("|");
+  const key = `${handKey}|${game.bidding.highestContractId || ""}`;
   const cached = adviceCache.get(key);
   if (cached) {
     return cached;
@@ -801,10 +859,10 @@ function biddingAdvice(game, playerIndex = 0) {
   const estimates = estimatesFor(game, playerIndex, {
     worlds: ADVICE_WORLDS,
     maxMs: ADVICE_MAX_MS,
-    seed: textSeed(key.replace(`|${game.bidding.highestContractId}|`, "|")),
+    seed: textSeed(handKey),
   });
-  const desired = contractForEstimates(estimates);
   const options = nextContractOptions(game.bidding.highestContractId);
+  const desired = contractForEstimates(estimates, BID_THRESHOLDS, 0, options);
   const advice = {
     strength: evaluateHandForBid(hand),
     desired,
@@ -1015,6 +1073,10 @@ function playComparisonDeal(game) {
 
 // One step plays one full deal; the interface calls step() until it returns false.
 function createCoachComparison(game, { runs = COMPARISON_RUNS } = {}) {
+  // Without the cards as first dealt there is nothing to replay.
+  if (!game.initialDeal) {
+    return { step: () => false, result: () => null };
+  }
   const scores = [];
   const userScore = playerFinalScore(game, 0);
   return {

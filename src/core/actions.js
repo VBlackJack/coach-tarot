@@ -16,6 +16,154 @@
 
 "use strict";
 
+// Simulated deals behind each kind of advice on a card, and the time each may take.
+const HINT_ANALYSIS = { worlds: 400, maxMs: 150 };
+const REVIEW_ANALYSIS = { worlds: 300, maxMs: 100 };
+// A frame that never comes, in a hidden tab, must not block a computation.
+const PAINT_TIMEOUT_MS = 100;
+const NARROW_QUERY = "(max-width: 999px)";
+const COARSE_POINTER_QUERY = "(pointer: coarse)";
+const FEEDBACK_GOOD_GAP = 6;
+const FEEDBACK_FAIR_GAP = 18;
+
+// What the table shows but the game does not save.
+const tableState = {
+  gameId: null,
+  selectedCardId: null,
+  focusCardId: null,
+  sheetOpen: false,
+  navOpen: false,
+  thinking: null,
+  comparison: null,
+  pendingReview: null,
+  computed: {},
+  hintPosition: "",
+  requested: {},
+};
+
+function syncTableState(game) {
+  if (tableState.gameId === game.id) {
+    return;
+  }
+  Object.assign(tableState, {
+    gameId: game.id,
+    selectedCardId: null,
+    focusCardId: null,
+    thinking: null,
+    comparison: null,
+    pendingReview: null,
+    computed: {},
+    requested: {},
+  });
+}
+
+function matches(query) {
+  return typeof window.matchMedia === "function" && window.matchMedia(query).matches;
+}
+
+function hasPage() {
+  return typeof document.querySelector("#app")?.querySelector === "function";
+}
+
+// Runs a long computation once the page is painted. Without a page it runs at once.
+function deferCompute(compute) {
+  if (!hasPage()) {
+    compute();
+    return;
+  }
+  let done = false;
+  const once = () => {
+    if (!done) {
+      done = true;
+      compute();
+    }
+  };
+  if (typeof window.requestAnimationFrame === "function") {
+    window.requestAnimationFrame(() => window.setTimeout(once, 0));
+  }
+  window.setTimeout(once, PAINT_TIMEOUT_MS);
+}
+
+function isPanelShown() {
+  return matches(NARROW_QUERY) ? tableState.sheetOpen : !state.settings.sidePanelCollapsed;
+}
+
+// A value of the coach: returned when known, else computed after the next paint.
+function coachValue(slot, key, compute) {
+  const known = tableState.computed[slot];
+  if (known?.key === key) {
+    return known.value;
+  }
+  if (!hasPage()) {
+    tableState.computed[slot] = { key, value: compute() };
+    return tableState.computed[slot].value;
+  }
+  if (tableState.requested[slot] !== key && isPanelShown()) {
+    tableState.requested[slot] = key;
+    deferCompute(() => {
+      if (tableState.requested[slot] !== key) {
+        return;
+      }
+      tableState.computed[slot] = { key, value: compute() };
+      delete tableState.requested[slot];
+      render();
+    });
+  }
+  return null;
+}
+
+// Only on the turn of the user: the simulation is never run while another player bids.
+function computedAdvice(game) {
+  const key = `${game.id}|${game.bidding.history.length}`;
+  return coachValue("advice", key, () => biddingAdvice(game, 0));
+}
+
+function discardKey(game) {
+  return `${game.id}|${game.players[0].hand.map((card) => card.id).join(",")}`;
+}
+
+// Ids of the suggested discard when already computed or computable now.
+function computedDiscard(game) {
+  if (!coachAllowsHint()) {
+    return null;
+  }
+  return coachValue("discard", discardKey(game), () => suggestedDiscardCards(game).map((card) => card.id));
+}
+
+function feedbackFromAnalysis(played, best) {
+  const gap = best.score - played.score;
+  const base = { playedId: played.card.id, bestId: best.card.id, score: played.score };
+  if (gap <= FEEDBACK_GOOD_GAP || played.equivalent) {
+    return { ...base, tone: "success", title: t("table.feedback.good"), detail: played.headline };
+  }
+  const tone = gap <= FEEDBACK_FAIR_GAP ? "warning" : "danger";
+  return {
+    ...base,
+    tone,
+    title: t(`table.feedback.${tone}`),
+    detail: t("table.feedback.better", { card: cardName(best.card) }),
+  };
+}
+
+// Computes the review of the card just played, if it is still waited for.
+function flushPendingReview() {
+  const pending = tableState.pendingReview;
+  if (!pending) {
+    return false;
+  }
+  tableState.pendingReview = null;
+  const { game, before, cardId, trickNumber } = pending;
+  const analyses = pending.analyses || bestAnalysis(before, 0, REVIEW_ANALYSIS.worlds, REVIEW_ANALYSIS);
+  const played = analyses.find((analysis) => analysis.card.id === cardId);
+  if (!played || game.trickNumber !== trickNumber) {
+    return false;
+  }
+  game.pendingUserReview = { trickNumber, played, best: analyses[0] };
+  game.lastUserFeedback = { ...feedbackFromAnalysis(played, analyses[0]), trickNumber };
+  saveProgress();
+  return true;
+}
+
 function ensureGame(mode) {
   if (!state.games[mode]) {
     state.games[mode] = dealMatchGame(mode);
@@ -153,16 +301,23 @@ function continueAfterReveal() {
 
 function applyDiscardSuggestion() {
   const game = getCurrentGame();
-  const suggestion = suggestedDiscardCards(game);
-  if (!suggestion.length) {
+  if (!game || game.phase !== "discard" || !coachAllowsHint()) {
     return;
   }
-
-  game.selectedDiscard = suggestion.map((card) => card.id);
-  game.feedback = t("game.discard.suggestion", { cards: suggestion.map(cardShort).join(", ") });
-  state.settings.sidePanel = "coach";
-  saveProgress();
+  tableState.thinking = "discard";
   render();
+  const gameId = game.id;
+  deferCompute(() => {
+    tableState.thinking = null;
+    const suggestion = getCurrentGame()?.id === gameId ? suggestedDiscardCards(game) : [];
+    if (suggestion.length) {
+      game.selectedDiscard = suggestion.map((card) => card.id);
+      game.inspectedIllegalCard = null;
+      tableState.computed.discard = { key: discardKey(game), value: game.selectedDiscard };
+      saveProgress();
+    }
+    render();
+  });
 }
 
 function resetScrollPosition() {
@@ -174,6 +329,8 @@ function resetScrollPosition() {
 function setMode(mode) {
   cancelOpponentTimer();
   state.pendingConfirmation = null;
+  tableState.sheetOpen = false;
+  tableState.navOpen = false;
   state.mode = mode;
   state.settings.navCollapsed = mode !== "home";
   state.stats.lastMode = mode;
@@ -197,7 +354,7 @@ function startFirstGame(options = {}) {
   state.settings.opponentSpeed = "slow";
   state.settings.coachMode = "full";
   state.settings.cardSize = "large";
-  state.settings.sidePanel = "actions";
+  state.settings.sidePanel = "coach";
   state.settings.navCollapsed = true;
   state.stats.lastMode = "guided";
   state.message = "";
@@ -236,7 +393,7 @@ function activateDogTestDeal(options = {}) {
   state.mode = mode;
   state.settings.navCollapsed = true;
   state.settings.coachMode = "full";
-  state.settings.sidePanel = "actions";
+  state.settings.sidePanel = "coach";
   state.stats.lastMode = mode;
   state.message = t("game.first.dogTest");
   state.games[mode] = createDogTestGame(mode, state.settings.playerCount);
@@ -331,6 +488,24 @@ function setSidePanel(panel) {
   render();
 }
 
+// Shows a tab: opens the sheet on a narrow screen, unfolds the panel on a wide one.
+function openSidePanel(panel) {
+  tableState.sheetOpen = matches(NARROW_QUERY);
+  state.settings.sidePanelCollapsed = false;
+  setSidePanel(panel);
+}
+
+function closeSheet() {
+  tableState.sheetOpen = false;
+  render();
+}
+
+function toggleMenu() {
+  tableState.navOpen = !tableState.navOpen;
+  tableState.sheetOpen = false;
+  render();
+}
+
 function activeReplayReview(game) {
   const reviews = game.trickReviews || [];
   if (reviews.length === 0) {
@@ -394,9 +569,6 @@ function takeDog() {
   game.selectedDiscard = [];
   game.phase = "discard";
   game.feedback = t("game.discard.prompt", { count: game.dogSize || 6 });
-  if (game.taker === 0) {
-    state.settings.sidePanel = "coach";
-  }
   saveProgress();
   render();
 }
@@ -412,10 +584,13 @@ function toggleDiscard(cardId) {
   const legal = new Set(discardableCards(hand, requiredDiscard).map((card) => card.id));
   if (!legal.has(cardId)) {
     const card = hand.find((item) => item.id === cardId);
+    if (!card) {
+      return;
+    }
     game.inspectedIllegalCard = {
       cardId,
-      title: card ? t("game.discard.protectedTitle", { card: cardName(card) }) : t("game.discard.protectedCard"),
-      reason: t("game.discard.protectedReason"),
+      title: t("game.discard.protectedTitle", { card: cardName(card) }),
+      reason: discardProtectionReason(card),
     };
     game.feedback = t("game.discard.protectedFeedback");
     render();
@@ -494,38 +669,68 @@ function playUserCard(cardId) {
   }
 
   game.inspectedIllegalCard = null;
-  const before = bestAnalysis(game, 0, 54, { perfectKnowledge: false });
-  const playedAnalysis = before.find((analysis) => analysis.card.id === card.id);
-  if (playedAnalysis && before[0]) {
-    game.pendingUserReview = {
-      trickNumber: game.trickNumber,
-      played: playedAnalysis,
-      best: before[0],
-    };
-    if (coachAllowsReview()) {
-      game.hint = before;
-      game.hintSelectedId = card.id;
-      game.hintTitle = t("game.play.analysisTitle");
-    }
-  }
+  tableState.selectedCardId = null;
+  tableState.thinking = null;
+  // The advice is computed afterwards on the position as it was, so that the card lands at once.
+  const before = JSON.parse(JSON.stringify(game));
+  const analyses = game.hint?.length && tableState.hintPosition === hintPosition(game) ? game.hint : null;
+  game.hint = null;
+  game.hintSelectedId = null;
+  const trickNumber = game.trickNumber;
   playCard(game, 0, cardId);
-
-  if ((state.mode === "guided" || state.mode === "versus") && playedAnalysis && coachAllowsReview()) {
-    const best = before[0];
-    game.lastUserFeedback = feedbackFromAnalysis(playedAnalysis, best);
-    game.lastUserFeedback.trickNumber = game.trickNumber;
-    game.feedback =
-      game.lastUserFeedback.tone === "success"
-        ? t("game.play.goodChoice", { headline: playedAnalysis.headline })
-        : t("game.play.betterCard", { card: cardName(best.card), best: best.score, played: playedAnalysis.score });
+  tableState.pendingReview = { game, before, cardId, trickNumber, analyses };
+  saveProgress();
+  if (analyses) {
+    flushPendingReview();
+    render();
   } else {
-    game.lastUserFeedback = feedbackFromAnalysis(playedAnalysis, before[0]);
-    game.lastUserFeedback.trickNumber = game.trickNumber;
+    render();
+    deferCompute(() => {
+      if (flushPendingReview()) {
+        render();
+      }
+    });
   }
+  scheduleOpponents();
+}
 
+// A mouse plays at once; a finger first raises the card, then plays it on the second tap.
+function activateCard(cardId, event) {
+  const game = getCurrentGame();
+  const needsSecondTap =
+    event?.detail > 0 &&
+    matches(COARSE_POINTER_QUERY) &&
+    game?.phase === "playing" &&
+    game.currentPlayer === 0 &&
+    !game.trickComplete &&
+    tableState.selectedCardId !== cardId &&
+    legalCardsFor(game, 0).some((card) => card.id === cardId);
+  tableState.focusCardId = cardId;
+  if (needsSecondTap) {
+    tableState.selectedCardId = cardId;
+    game.inspectedIllegalCard = null;
+    render();
+    return;
+  }
+  playUserCard(cardId);
+}
+
+function collectTrick() {
+  const game = getCurrentGame();
+  if (!game || game.phase !== "playing" || !game.trickComplete) {
+    return;
+  }
+  cancelOpponentTimer();
+  flushPendingReview();
+  resolveTrick(game);
   saveProgress();
   render();
   scheduleOpponents();
+}
+
+// What the advice depends on: the same trick, the same cards on it, the same hand.
+function hintPosition(game) {
+  return `${game.id}|${game.trickNumber}|${game.trick.length}|${game.players[0].hand.map((card) => card.id).join(",")}`;
 }
 
 function requestHint() {
@@ -533,14 +738,25 @@ function requestHint() {
   if (!game || game.phase !== "playing" || game.currentPlayer !== 0 || game.trickComplete || !coachAllowsHint()) {
     return;
   }
-  game.hint = bestAnalysis(game, 0, 90, { perfectKnowledge: false });
-  game.hintSelectedId = game.hint[0]?.card.id || null;
-  game.hintTitle = t("game.play.hintTitle");
+  tableState.thinking = "hint";
   game.inspectedIllegalCard = null;
   game.feedback = "";
   state.settings.sidePanel = "coach";
-  saveProgress();
   render();
+  const gameId = game.id;
+  const trickNumber = game.trickNumber;
+  deferCompute(() => {
+    if (tableState.thinking !== "hint" || getCurrentGame()?.id !== gameId || game.trickNumber !== trickNumber) {
+      return;
+    }
+    tableState.thinking = null;
+    game.hint = bestAnalysis(game, 0, HINT_ANALYSIS.worlds, HINT_ANALYSIS);
+    tableState.hintPosition = hintPosition(game);
+    game.hintSelectedId = game.hint[0]?.card.id || null;
+    game.hintTitle = t("game.play.hintTitle");
+    saveProgress();
+    render();
+  });
 }
 
 function selectGameHint(cardId) {
@@ -549,44 +765,6 @@ function selectGameHint(cardId) {
     return;
   }
   game.hintSelectedId = cardId;
-  saveProgress();
-  render();
-}
-
-function selectLearningCard(cardId, countAttempt = true) {
-  const scenarioGame = createScenarioGame(state.learning.scenarioIndex);
-  const card = scenarioGame.players[0].hand.find((item) => item.id === cardId);
-  const legalCards = new Set(getLegalCards(scenarioGame.players[0].hand, scenarioGame.trick).map((item) => item.id));
-  if (!card || !legalCards.has(cardId)) {
-    state.learning.selectedCardId = null;
-    state.learning.inspectedIllegalCard = card
-      ? {
-          cardId,
-          title: t("game.play.blockedTitle", { card: cardName(card) }),
-          reason: illegalReason(card, scenarioGame.players[0].hand, scenarioGame.trick),
-        }
-      : null;
-    state.learning.analyses = [];
-    render();
-    return;
-  }
-
-  state.learning.selectedCardId = cardId;
-  state.learning.inspectedIllegalCard = null;
-  state.learning.analyses = bestAnalysis(scenarioGame, 0, 96, { perfectKnowledge: true });
-  if (countAttempt) {
-    recordLearningAttempt(state.learning.analyses, cardId);
-  }
-  render();
-}
-
-function revealBestLearningCard() {
-  const scenarioGame = createScenarioGame(state.learning.scenarioIndex);
-  const analyses = bestAnalysis(scenarioGame, 0, 112, { perfectKnowledge: true });
-  state.learning.analyses = analyses;
-  state.learning.selectedCardId = analyses[0]?.card.id || null;
-  state.learning.inspectedIllegalCard = null;
-  state.stats.completedLessons += 1;
   saveProgress();
   render();
 }

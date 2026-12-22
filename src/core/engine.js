@@ -933,6 +933,8 @@ const TarotEngine = (() => {
     return -1;
   }
 
+  // Known limit: late in a deal, when several seats have different known voids, the chance of a card being in a
+  // given hand is slightly off its exact value. No effect on the advice could be measured.
   function dealOwners(dealer) {
     const { cards, masks, free, owner, order, keys } = dealer;
     for (let slot = 0; slot < free.length; slot += 1) {

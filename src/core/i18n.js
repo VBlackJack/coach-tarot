@@ -22,6 +22,8 @@ const MISSING_MESSAGES = new Set();
 
 const KEY_SEPARATOR = ".";
 const PLURAL_ONE_LIMIT = 2;
+// The human player always sits at seat 0.
+const USER_SEAT = 0;
 
 function isMessageBranch(value) {
   return Boolean(value) && typeof value === "object" && !isPluralMessage(value);
@@ -72,4 +74,9 @@ function t(key, params = {}) {
     const value = ownValue(params, name);
     return value === undefined ? match : String(value);
   });
+}
+
+// French agrees differently when the subject is "Vous": each such message has a `you` and an `other` variant.
+function tSeat(key, seat, params) {
+  return t(seat === USER_SEAT ? `${key}.you` : `${key}.other`, params);
 }

@@ -29,24 +29,25 @@ function renderNavIcon(icon) {
 
 function renderAppSidebar() {
   const collapsed = state.settings.navCollapsed;
+  const toggle = t(collapsed ? "table.nav.expand" : "table.nav.collapse");
   return `
-    <aside class="app-sidebar" aria-label="Navigation principale">
+    <aside class="app-sidebar" aria-label="${escapeHtml(t("table.nav.label"))}">
       <div class="sidebar-top">
-        <button class="icon-button sidebar-toggle" data-action="toggle-nav" aria-label="${collapsed ? "Déployer le menu" : "Réduire le menu"}" aria-expanded="${collapsed ? "false" : "true"}">
-          ${collapsed ? ">" : "<"}
+        <button type="button" class="icon-button sidebar-toggle" data-action="toggle-nav" aria-label="${escapeHtml(toggle)}" aria-expanded="${collapsed ? "false" : "true"}">
+          ${collapsed ? "&gt;" : "&lt;"}
         </button>
       </div>
       <div class="brand sidebar-brand">
         <div class="brand-mark" aria-hidden="true"><img src="./icon.svg" alt="" /></div>
         <div class="sidebar-label">
-          <h1>Coach Tarot</h1>
-          <span>Apprendre, simuler, jouer contre l'ordinateur</span>
+          <strong>${escapeHtml(t("table.app.name"))}</strong>
+          <span>${escapeHtml(t("table.app.tagline"))}</span>
         </div>
       </div>
-      <nav class="mode-tabs sidebar-nav" aria-label="Modes">
+      <nav class="mode-tabs sidebar-nav" aria-label="${escapeHtml(t("table.nav.modes"))}">
         ${MODES.map(
           (mode) => `
-            <button class="mode-tab ${state.mode === mode.id ? "active" : ""}" data-action="set-mode" data-mode="${mode.id}" aria-label="${escapeHtml(mode.label)}" title="${escapeHtml(mode.label)}" aria-pressed="${state.mode === mode.id ? "true" : "false"}" ${state.mode === mode.id ? 'aria-current="page"' : ""}>
+            <button type="button" class="mode-tab ${state.mode === mode.id ? "active" : ""}" data-action="set-mode" data-mode="${escapeHtml(mode.id)}" aria-label="${escapeHtml(mode.label)}" title="${escapeHtml(mode.label)}" ${state.mode === mode.id ? 'aria-current="page"' : ""}>
               <span class="nav-icon" aria-hidden="true">${renderNavIcon(mode.icon)}</span>
               <span class="sidebar-label">${escapeHtml(mode.label)}</span>
             </button>

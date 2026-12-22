@@ -89,6 +89,7 @@ function scheduleTrickResolution(game) {
       return;
     }
 
+    flushPendingReview();
     resolveTrick(liveGame);
     state.animating = false;
     state.opponentTimer = null;

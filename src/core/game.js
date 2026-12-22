@@ -88,7 +88,7 @@ function giveCardsToPlayer(game, playerIndex, cards) {
   for (const card of cards) {
     addCardToPile(game.players[playerIndex], card);
   }
-  game.log?.unshift(t("game.dog.cards", { player: playerName(game, playerIndex), count: cards.length }));
+  game.log?.unshift(tSeat("game.dog.cards", playerIndex, { player: playerName(game, playerIndex), count: cards.length }));
 }
 
 // The dog cards go between player packets, so never first nor last card of the deck.
@@ -207,7 +207,7 @@ function cancelDealOnPetitSec(game) {
   }
   game.phase = "cancelled";
   game.cancelled = { reason: "petitSec", player: seat };
-  game.feedback = t("game.deal.petitSec", { player: playerName(game, seat) });
+  game.feedback = tSeat("game.deal.petitSec", seat, { player: playerName(game, seat) });
   game.log.unshift(game.feedback);
 }
 
@@ -240,7 +240,7 @@ function createNewGame(kind, playerCount = state.settings.playerCount, options =
   game.dogConstitution = dogConstitution;
   game.log = [
     t("game.deal.dogBuilt", { count: dogSize }),
-    t("game.deal.started", { count: playerCount, player: playerName(game, game.leader) }),
+    tSeat("game.deal.started", game.leader, { count: playerCount, player: playerName(game, game.leader) }),
   ];
   cancelDealOnPetitSec(game);
   return game;
@@ -370,7 +370,7 @@ function applyHandful(game, handful) {
   game.players[handful.player].announcedHandful = true;
   game.handfuls.push(handful);
   game.log.unshift(
-    t("game.handful.announced", {
+    tSeat("game.handful.announced", handful.player, {
       player: playerName(game, handful.player),
       level: handful.level,
       bonus: handful.bonus,
@@ -433,14 +433,15 @@ function playCard(game, playerIndex, cardId) {
   game.trick.push({ player: playerIndex, card });
   game.playedCards.push({ player: playerIndex, card: cloneCard(card), trickNumber: game.trickNumber });
   game.lastPlay = { player: playerIndex, card: cloneCard(card), trickNumber: game.trickNumber };
-  game.feedback = t("game.play.played", { player: player.name, card: cardName(card) });
+  game.feedback = tSeat("game.play.playedBy", playerIndex, { player: player.name, card: cardName(card) });
   game.log.unshift(game.feedback);
 
   if (game.calledCard?.id === card.id && !game.partnerRevealed) {
     game.partnerRevealed = true;
     if (playerIndex !== game.taker) {
-      game.log.unshift(t("game.call.revealed", { player: player.name }));
+      game.log.unshift(tSeat("game.call.revealed", playerIndex, { player: player.name }));
     }
+    settlePendingExcuseCompensations(game);
   }
 
   if (game.trick.length === 1 && card.type !== "excuse") {
@@ -481,24 +482,25 @@ function assignTrickCards(game, winner) {
     if (winnerTeam !== ownTeam) {
       game.pendingExcuseCompensations.push({ from: entry.player, to: winner });
     }
-    game.log.unshift(t("game.play.excuseKept", { player: playerName(game, entry.player) }));
+    game.log.unshift(tSeat("game.play.excuseKept", entry.player, { player: playerName(game, entry.player) }));
   }
-
-  settlePendingExcuseCompensations(game);
 }
 
 function finishDeal(game) {
+  settlePendingExcuseCompensations(game, { endOfDeal: true });
   writeOffExcuseCompensations(game);
   game.phase = "ended";
   game.finalScore = calculateFinalScore(game);
   game.slam = game.finalScore.slam;
   recordGameFinished(game);
   recordMatchDeal(game);
+  const margin = Math.abs(game.finalScore.delta);
   game.log.unshift(
-    t(game.finalScore.success ? "game.play.finishedWon" : "game.play.finishedLost", {
+    tSeat(game.finalScore.success ? "game.play.finishedWon" : "game.play.finishedLost", game.taker, {
       player: playerName(game, game.taker),
       contract: game.contract.name,
-      points: formatPoints(Math.abs(game.finalScore.delta)),
+      count: margin,
+      points: formatPoints(margin),
     })
   );
 }
@@ -511,6 +513,9 @@ function resolveTrick(game) {
   const beforePoints = player.points;
 
   assignTrickCards(game, winner);
+  // Measured before any Excuse debt is paid, so that it never depends on the camps.
+  const marked = Math.max(0, player.points - beforePoints);
+  settlePendingExcuseCompensations(game);
   player.tricks += 1;
 
   if (game.trickNumber === totalTricksOf(game) && cards.some((card) => card.id === PETIT_ID)) {
@@ -529,10 +534,11 @@ function resolveTrick(game) {
   }
 
   game.log.unshift(
-    t("game.play.trickWon", {
+    tSeat("game.play.trickWon", winner, {
       player: playerName(game, winner),
       trick: game.trickNumber,
-      points: formatPoints(Math.max(0, player.points - beforePoints)),
+      count: marked,
+      points: formatPoints(marked),
     })
   );
   if (!game.trickReviews) {
@@ -564,7 +570,7 @@ function resolveTrick(game) {
   game.replayReviewIndex = 0;
   game.replayStep = review.cards.length;
   game.pendingUserReview = null;
-  game.feedback = t("game.play.lead", { player: playerName(game, winner) });
+  game.feedback = tSeat("game.play.lead", winner, { player: playerName(game, winner) });
   game.trick = [];
   game.trickComplete = false;
   game.leader = winner;
@@ -612,13 +618,13 @@ function applyBid(game, contractId) {
   if (isPass) {
     game.bidding.passed[playerIndex] = true;
     game.bidding.turnsSinceBid += 1;
-    game.log.unshift(t("game.bidding.pass", { player: playerName(game, playerIndex) }));
+    game.log.unshift(tSeat("game.bidding.pass", playerIndex, { player: playerName(game, playerIndex) }));
   } else {
     game.bidding.highestBidder = playerIndex;
     game.bidding.highestContractId = contractId;
     game.bidding.turnsSinceBid = 0;
     game.log.unshift(
-      t("game.bidding.bid", { player: playerName(game, playerIndex), contract: CONTRACTS[contractId].name })
+      tSeat("game.bidding.bid", playerIndex, { player: playerName(game, playerIndex), contract: CONTRACTS[contractId].name })
     );
   }
 
@@ -645,7 +651,7 @@ function finishBidding(game) {
   for (let index = 0; index < game.players.length; index += 1) {
     game.players[index].team = index === taker ? "taker" : "defense";
   }
-  game.log.unshift(t("game.bidding.taker", { player: playerName(game, taker), contract: contract.name }));
+  game.log.unshift(tSeat("game.bidding.taker", taker, { player: playerName(game, taker), contract: contract.name }));
 
   if (game.players.length !== CALLING_PLAYER_COUNT) {
     prepareGameAfterBidding(game);
@@ -659,7 +665,8 @@ function finishBidding(game) {
   }
 }
 
-// King, then queen, knight and jack when the taker holds all four of the rank above.
+// A king the taker may hold. Holding the four kings, he may call a queen he lacks or one of his own kings, and
+// so on down the ranks.
 function callableCards(game, seat) {
   if (game.players.length !== CALLING_PLAYER_COUNT) {
     return [];
@@ -669,7 +676,10 @@ function callableCards(game, seat) {
   const rank =
     CALL_RANKS.find((candidate) => !idsOfRank(candidate).every((id) => held.has(id))) ||
     CALL_RANKS[CALL_RANKS.length - 1];
-  return idsOfRank(rank);
+  if (rank === CALL_RANKS[0]) {
+    return idsOfRank(rank);
+  }
+  return [...idsOfRank(rank).filter((id) => !held.has(id)), ...idsOfRank(CALL_RANKS[0])];
 }
 
 // Used only when no call strategy is loaded: a suit the taker holds, outside his hand.
@@ -699,7 +709,7 @@ function applyCall(game, cardId) {
     game.players[game.calledPlayer].team = "taker";
   }
   game.log.unshift(
-    t("game.call.called", { player: playerName(game, game.taker), card: cardName(game.calledCard) })
+    tSeat("game.call.called", game.taker, { player: playerName(game, game.taker), card: cardName(game.calledCard) })
   );
   prepareGameAfterBidding(game);
   return true;
@@ -745,11 +755,15 @@ function prepareGameAfterBidding(game) {
 
 function takeDogForProgram(game) {
   game.players[game.taker].hand = sortHand([...game.players[game.taker].hand, ...game.dog]);
-  game.log.unshift(t("game.dog.taken", { player: playerName(game, game.taker) }));
+  game.log.unshift(tSeat("game.dog.taken", game.taker, { player: playerName(game, game.taker) }));
   game.dog = [];
   autoDiscardForTaker(game);
   game.phase = "playing";
-  game.feedback = t("game.discard.opponentDone", { player: playerName(game, game.taker) });
+  let userRole = "you";
+  if (game.taker !== USER_SEAT) {
+    userRole = publicTeam(game, USER_SEAT, USER_SEAT) === "defense" ? "defense" : "partner";
+  }
+  game.feedback = t(`game.discard.opponentDone.${userRole}`, { player: playerName(game, game.taker) });
 }
 
 // Ends the public dog presentation of another player's contract.
@@ -777,7 +791,7 @@ function applyDiscard(game, cardIds) {
   game.discard = discard;
   game.selectedDiscard = [];
   game.shownDiscard = discard.filter((card) => card.type === "trump").map(cloneCard);
-  game.log.unshift(t("game.discard.done", { player: playerName(game, game.taker), count: discard.length }));
+  game.log.unshift(tSeat("game.discard.done", game.taker, { player: playerName(game, game.taker), count: discard.length }));
   if (game.shownDiscard.length > 0) {
     game.log.unshift(t("game.discard.shownTrumps", { cards: game.shownDiscard.map(cardName).join(", ") }));
   }

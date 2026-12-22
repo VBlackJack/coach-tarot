@@ -55,6 +55,8 @@ if (
   typeof window.addEventListener === "function" &&
   /^https?:$/.test(window.location?.protocol || "")
 ) {
+  // Added here because a manifest cannot be fetched from a file:// page.
+  document.head.appendChild(Object.assign(document.createElement("link"), { rel: "manifest", href: "manifest.webmanifest" }));
   window.addEventListener("load", () => {
     navigator.serviceWorker.register("./service-worker.js").catch(() => {});
   });

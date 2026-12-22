@@ -227,9 +227,11 @@ function cardCanPayExcuseCompensation(card) {
   return card.type !== "excuse" && !card.bout && card.points === COMPENSATION_POINTS;
 }
 
-// The debt is owed camp to camp and can be paid from any pile of the paying camp.
-function settlePendingExcuseCompensations(game) {
-  if (!game.pendingExcuseCompensations?.length) {
+// The debt is owed camp to camp and can be paid from any pile of the paying camp. While the partner is secret,
+// settling would tell who it is: debts wait for the called card, or for the end of the deal.
+function settlePendingExcuseCompensations(game, { endOfDeal = false } = {}) {
+  const partnerIsSecret = game.players.length === CALLING_PLAYER_COUNT && !game.partnerRevealed;
+  if (!game.pendingExcuseCompensations?.length || (partnerIsSecret && !endOfDeal)) {
     return;
   }
 
@@ -252,7 +254,12 @@ function settlePendingExcuseCompensations(game) {
     const moved = removeCardFromPile(payer, payer.won.find(cardCanPayExcuseCompensation).id);
     addCardToPile(toPlayer, moved);
     // The card is not named: it may come from a hidden discard or dog.
-    game.log.unshift(t("game.play.compensation", { from: fromPlayer.name, to: toPlayer.name }));
+    game.log.unshift(
+      tSeat("game.play.compensation", compensation.from, {
+        from: fromPlayer.name,
+        to: compensation.to === USER_SEAT ? t("game.seat.you") : toPlayer.name,
+      })
+    );
   }
 
   game.pendingExcuseCompensations = remaining;
@@ -340,6 +347,12 @@ function detectHandfuls(players, playerCount = 4) {
 function discardTrumpsNeeded(hand, count) {
   const others = hand.filter((card) => card.type === "suit" && card.rank !== "R");
   return Math.max(0, count - others.length);
+}
+
+// Why a card refused by the discard is protected.
+function discardProtectionReason(card) {
+  const isHigh = card.bout || (card.type === "suit" && card.rank === "R");
+  return t(isHigh ? "game.discard.protectedHigh" : "game.discard.protectedTrump");
 }
 
 // The whole selection is checked: no king, no bout, and only as many trumps as required.

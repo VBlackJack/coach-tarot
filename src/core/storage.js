@@ -53,6 +53,10 @@ function cloneGame(game) {
   };
 }
 
+function defaultDrillStats() {
+  return Object.fromEntries(DRILL_TYPES.map((type) => [type, { attempts: 0, successes: 0, streak: 0, best: 0 }]));
+}
+
 function defaultProgress() {
   return {
     completedLessons: 0,
@@ -69,6 +73,7 @@ function defaultProgress() {
     analyzedGameChoices: 0,
     coachScale: COACH_SCALE,
     lastMode: "home",
+    drills: defaultDrillStats(),
   };
 }
 
@@ -93,6 +98,19 @@ function finiteNumber(value, fallback = 0) {
 
 function nonNegativeInteger(value, fallback = 0) {
   return Math.max(0, Math.trunc(finiteNumber(value, fallback)));
+}
+
+function sanitizeDrillStats(input) {
+  const stats = defaultDrillStats();
+  for (const type of DRILL_TYPES) {
+    const source = input?.[type];
+    const attempts = nonNegativeInteger(source?.attempts);
+    const successes = Math.min(attempts, nonNegativeInteger(source?.successes));
+    const streak = Math.min(successes, nonNegativeInteger(source?.streak));
+    const best = Math.min(successes, Math.max(streak, nonNegativeInteger(source?.best)));
+    stats[type] = { attempts, successes, streak, best };
+  }
+  return stats;
 }
 
 function sanitizeProgress(input = {}) {
@@ -131,6 +149,7 @@ function sanitizeProgress(input = {}) {
   if (typeof source.lastMode === "string" && MODES.some((mode) => mode.id === source.lastMode)) {
     stats.lastMode = source.lastMode;
   }
+  stats.drills = sanitizeDrillStats(source.drills);
 
   return stats;
 }
@@ -476,6 +495,61 @@ function sanitizeStoredFinalScore(score, game) {
   };
 }
 
+// Every card exactly once (the discard lives in the piles), and hands of the size the phase calls for.
+function hasCoherentCards(game) {
+  const cards = [
+    ...game.dog,
+    ...game.trick.map((entry) => entry.card),
+    ...game.players.flatMap((player) => [...player.hand, ...player.won]),
+  ];
+  const ids = new Set(cards.map((card) => card.id));
+  if (cards.length !== CARD_LIBRARY.length || ids.size !== CARD_LIBRARY.length) {
+    return false;
+  }
+  const piled = new Set(game.players.flatMap((player) => player.won.map((card) => card.id)));
+  if (!game.discard.every((card) => piled.has(card.id))) {
+    return false;
+  }
+
+  const handSize = (CARD_LIBRARY.length - game.dogSize) / game.playerCount;
+  const playing = game.phase === "playing";
+  return game.players.every((player, seat) => {
+    let expected = handSize;
+    if (game.phase === "ended") {
+      expected = 0;
+    } else if (playing) {
+      const inTrick = game.trick.some((entry) => entry.player === seat) ? 1 : 0;
+      expected = handSize - (game.trickNumber - 1) - inTrick;
+    } else if (game.phase === "discard" && seat === game.taker) {
+      expected = handSize + game.dogSize;
+    }
+    return player.hand.length === expected;
+  });
+}
+
+// For saves without the initial deal: only when every original card can still be placed.
+function rebuildInitialDeal(game) {
+  const hands = game.players.map((player) => player.hand.map((card) => card.id));
+  const played = [...game.trickReviews.flatMap((review) => review.cards), ...game.trick];
+  for (const entry of played) {
+    hands[entry.player].push(entry.card.id);
+  }
+
+  let dog = game.dog.map((card) => card.id);
+  if (dog.length === 0 && game.contract?.dogMode === "take") {
+    // The taker's cards mix with the dog he took: the dog must have been recorded.
+    dog = game.revealedDog.map((card) => card.id);
+    const owned = new Set([...hands[game.taker], ...game.discard.map((card) => card.id)]);
+    dog.forEach((id) => owned.delete(id));
+    hands[game.taker] = [...owned];
+  } else if (dog.length === 0) {
+    const inHands = new Set(hands.flat());
+    dog = CARD_LIBRARY.filter((card) => !inHands.has(card.id)).map((card) => card.id);
+  }
+
+  return sanitizeStoredInitialDeal({ dealer: game.dealer, hands, dog }, game.playerCount);
+}
+
 function sanitizeStoredGame(rawGame, kind) {
   if (!rawGame || typeof rawGame !== "object" || rawGame.kind !== kind) {
     return null;
@@ -545,7 +619,7 @@ function sanitizeStoredGame(rawGame, kind) {
     leader: boundedPlayerIndex(rawGame.leader, playerCount, 0),
     currentPlayer: boundedPlayerIndex(rawGame.currentPlayer, playerCount, 0),
     trick: sanitizeStoredTrickEntries(rawGame.trick, playerCount),
-    trickComplete: Boolean(rawGame.trickComplete),
+    trickComplete: false,
     playedCards: sanitizeStoredPlayedEntries(rawGame.playedCards, playerCount).slice(-78),
     trickReviews: sanitizeStoredTrickReviews(rawGame.trickReviews, playerCount),
     replayReviewIndex: nonNegativeInteger(rawGame.replayReviewIndex, 0),
@@ -616,6 +690,11 @@ function sanitizeStoredGame(rawGame, kind) {
   if (game.phase === "cancelled" && !game.cancelled) {
     return null;
   }
+  game.trickComplete = game.trick.length === playerCount;
+  if (!hasCoherentCards(game)) {
+    return null;
+  }
+  game.initialDeal = game.initialDeal || rebuildInitialDeal(game);
 
   if (game.phase === "ended") {
     game.finalScore = sanitizeStoredFinalScore(rawGame.finalScore, game) || calculateFinalScore(game);
@@ -757,8 +836,25 @@ function recordLearningAttempt(analyses, selectedCardId) {
   saveProgress();
 }
 
+// A defensible answer counts as an attempt and leaves the streak as it is.
+function recordDrillResult(type, verdict) {
+  const stats = state.stats.drills[type];
+  if (!stats) {
+    return;
+  }
+  stats.attempts += 1;
+  if (verdict === "right") {
+    stats.successes += 1;
+    stats.streak += 1;
+    stats.best = Math.max(stats.best, stats.streak);
+  } else if (verdict === "wrong") {
+    stats.streak = 0;
+  }
+  saveProgress();
+}
+
 function recordGameFinished(game) {
-  if (game.statsRecorded || game.replay || game.simulation || !game.finalScore) {
+  if (game.statsRecorded || game.replay || game.simulation || game.testDeal || !game.finalScore) {
     return;
   }
 

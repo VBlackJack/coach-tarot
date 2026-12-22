@@ -16,47 +16,21 @@
 
 "use strict";
 
+// Strategy lessons: each one opens a situation where the user plays on the same side.
 const STRATEGY_LESSONS = [
-  {
-    title: "Lire sa main avant d'enchérir",
-    text:
-      "Comptez les bouts, les gros atouts, les rois et les longues couleurs. Une main forte doit pouvoir prendre des plis et protéger ses bouts après l'écart.",
-    scenario: 4,
-  },
-  {
-    title: "Choisir quand couper",
-    text:
-      "Couper sert à prendre la main, mais chaque atout dépensé réduit votre contrôle futur. Le bon réflexe est de couper petit quand le pli est faible et de garder les gros atouts pour les plis chargés.",
-    scenario: 1,
-  },
-  {
-    title: "Protéger les bouts",
-    text:
-      "Le Petit, le 21 et l'Excuse valent cher pour le contrat. Un bout joué sans sécurité doit compenser par un gain clair: sauver un pli lourd, reprendre la main, ou éviter une perte forcée.",
-    scenario: 2,
-  },
-  {
-    title: "Défausser utilement",
-    text:
-      "Quand vous ne pouvez ni fournir ni couper, la défausse doit retirer une carte faible ou dangereuse. Garder les rois et dames devient prioritaire si l'adversaire contrôle encore la couleur.",
-    scenario: 3,
-  },
-  {
-    title: "Charger ou sauver",
-    text:
-      "En défense, chargez un pli promis à votre camp, mais ne donnez pas une tête quand le preneur peut encore couper ou surcouper.",
-    scenario: 4,
-  },
-  {
-    title: "Compter les atouts",
-    text:
-      "Mémoriser les atouts tombés permet d'anticiper les fins de pli, de protéger le Petit et de savoir quand un gros atout devient maître.",
-    scenario: 2,
-  },
-  {
-    title: "Finir une couleur",
-    text:
-      "Quand une couleur est épuisée chez un adversaire, chaque retour dans cette couleur peut forcer une coupe ou une défausse utile.",
-    scenario: 0,
-  },
-];
+  { id: "readHand", camp: "taker", scenario: 4 },
+  { id: "cut", camp: "taker", scenario: 1 },
+  { id: "bouts", camp: "taker", scenario: 2 },
+  { id: "discard", camp: "taker", scenario: 3 },
+  { id: "control", camp: "taker", scenario: 4 },
+  { id: "emptySuit", camp: "taker", scenario: 0 },
+  { id: "load", camp: "defense", scenario: 5 },
+  { id: "keepKing", camp: "defense", scenario: 6 },
+  { id: "longSuit", camp: "defense", scenario: 7 },
+  { id: "petit", camp: "defense", scenario: 8 },
+  { id: "countTrumps", camp: "defense", scenario: 8 },
+].map((lesson) => ({
+  ...lesson,
+  title: t(`content.lesson.${lesson.id}.title`),
+  text: t(`content.lesson.${lesson.id}.text`),
+}));

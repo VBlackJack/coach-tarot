@@ -19,75 +19,108 @@
 let dogTestSequenceBuffer = "";
 let dogTestKeydownBound = false;
 
+const CHANGE_HANDLERS = {
+  "set-player-count": (value) => setPlayerCount(Number(value)),
+  "set-opponent-speed": (value) => setOpponentSpeed(value),
+  "set-opponent-level": (value) => setOpponentLevel(value),
+  "set-coach-mode": (value) => setCoachMode(value),
+  "set-card-size": (value) => setCardSize(value),
+};
+const HAND_KEY_MOVES = {
+  ArrowLeft: (index) => index - 1,
+  ArrowRight: (index) => index + 1,
+  ArrowUp: (index) => index - HAND_ROW_SIZE,
+  ArrowDown: (index) => index + HAND_ROW_SIZE,
+  Home: () => 0,
+  End: (index, count) => count - 1,
+};
+
+let viewportBound = false;
+let imageFallbackBound = false;
+
 function handleAppClick(event) {
   const target = event.target.closest("[data-action]");
-  if (!target) {
+  if (!target || target.tagName === "SELECT") {
     return;
   }
-
-  const action = target.dataset.action;
-  if (action !== "scroll-hand" && target.closest?.(".hand-panel")) {
-    rememberHandScrollFrom(target);
-  }
-
-  const handler = APP_ACTIONS.get(action);
-  if (handler) {
-    handler(target, event);
-  }
+  APP_ACTIONS.get(target.dataset.action)?.(target, event);
 }
 
 function handleAppChange(event) {
   const target = event.target.closest("[data-action]");
-  if (!target) {
+  const handler = CHANGE_HANDLERS[target?.dataset.action];
+  if (!handler) {
     return;
   }
+  // A refused or unconfirmed choice must show the current value again.
+  invalidateRegion(target);
+  handler(target.value);
+}
 
-  if (target.dataset.action === "set-player-count") {
-    setPlayerCount(Number(target.value));
-  } else if (target.dataset.action === "set-opponent-speed") {
-    setOpponentSpeed(target.value);
-  } else if (target.dataset.action === "set-opponent-level") {
-    setOpponentLevel(target.value);
-  } else if (target.dataset.action === "set-coach-mode") {
-    setCoachMode(target.value);
-  } else if (target.dataset.action === "set-card-size") {
-    setCardSize(target.value);
+// Escape closes what is on top: the confirmation, the panel sheet, then the menu.
+function handleEscape(event) {
+  if (state.pendingConfirmation) {
+    cancelPendingAction();
+  } else if (tableState.sheetOpen) {
+    closeSheet();
+  } else if (tableState.navOpen) {
+    toggleMenu();
+  } else {
+    return;
   }
+  event.preventDefault();
 }
 
 function handleAppKeydown(event) {
-  const cardButton = event.target.closest?.(".card-button");
-  if (!cardButton || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
+  if (event.key === "Escape") {
+    handleEscape(event);
     return;
   }
-
-  const hand = cardButton.closest(".hand");
-  if (!hand) {
+  const move = HAND_KEY_MOVES[event.key];
+  const card = move ? event.target.closest?.(".hand-fan .card-button") : null;
+  if (!card) {
     return;
   }
-
-  const cards = Array.from(hand.querySelectorAll(".card-button:not(:disabled)"));
-  const currentIndex = cards.indexOf(cardButton);
-  if (currentIndex === -1) {
+  const cards = Array.from(card.closest(".hand-fan").querySelectorAll(".card-button"));
+  const index = cards.indexOf(card);
+  const next = cards[Math.max(0, Math.min(cards.length - 1, move(index, cards.length)))];
+  event.preventDefault();
+  if (!next || next === card) {
     return;
   }
+  card.tabIndex = -1;
+  next.tabIndex = 0;
+  tableState.focusCardId = next.dataset.cardId;
+  next.focus();
+}
 
-  let nextIndex = currentIndex;
-  if (event.key === "ArrowLeft") {
-    nextIndex = Math.max(0, currentIndex - 1);
-  } else if (event.key === "ArrowRight") {
-    nextIndex = Math.min(cards.length - 1, currentIndex + 1);
-  } else if (event.key === "Home") {
-    nextIndex = 0;
-  } else if (event.key === "End") {
-    nextIndex = cards.length - 1;
+// A card whose image cannot be loaded keeps its drawn face.
+function handleImageError(event) {
+  const image = event.target;
+  if (!image?.classList?.contains("card-image")) {
+    return;
   }
+  const card = image.dataset.art ? cardById(image.dataset.art) : null;
+  image.parentElement?.querySelector(".trump-disc")?.remove();
+  image.outerHTML = card ? renderDrawnArt(card) : "";
+}
 
-  if (nextIndex !== currentIndex) {
-    event.preventDefault();
-    cards[nextIndex].focus();
-    cards[nextIndex].scrollIntoView({ block: "nearest", inline: "nearest" });
+// Error events of images do not bubble: they are caught on the way down.
+function bindImageFallback(app) {
+  if (imageFallbackBound || typeof app.addEventListener !== "function") {
+    return;
   }
+  app.addEventListener("error", handleImageError, true);
+  imageFallbackBound = true;
+}
+
+// The panel is computed only when it is shown, so it is rendered again when the layout changes.
+function bindViewportChanges() {
+  if (viewportBound || typeof window.matchMedia !== "function") {
+    return;
+  }
+  window.matchMedia(NARROW_QUERY).addEventListener?.("change", () => render());
+  viewportBound = true;
 }
 
 function shouldIgnoreDogTestKey(event) {
@@ -127,181 +160,4 @@ function bindDogTestSequence() {
 
   document.addEventListener("keydown", handleDogTestSequence);
   dogTestKeydownBound = true;
-}
-
-const HAND_WHEEL_HANDLED = "__coachTarotHandWheelHandled";
-
-function wheelDeltaPixels(event, hand) {
-  const dominantDelta = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
-  let pixels = dominantDelta;
-  if (event.deltaMode === 1) {
-    pixels *= 36;
-  } else if (event.deltaMode === 2) {
-    pixels *= hand.clientWidth;
-  }
-
-  const maxStep = Math.max(80, Math.min(260, hand.clientWidth * 0.38));
-  return Math.max(-maxStep, Math.min(maxStep, pixels));
-}
-
-function temporarilyDisableHandSnap(hand, restoreDelay = 180) {
-  if (!hand) {
-    return;
-  }
-
-  if (hand.dataset.snapRestoreValue === undefined) {
-    hand.dataset.snapRestoreValue = hand.style.scrollSnapType || "";
-  }
-  hand.style.scrollSnapType = "none";
-
-  if (hand._snapRestoreTimer) {
-    window.clearTimeout(hand._snapRestoreTimer);
-  }
-  hand._snapRestoreTimer = window.setTimeout(() => {
-    hand.style.scrollSnapType = hand.dataset.snapRestoreValue || "";
-    delete hand.dataset.snapRestoreValue;
-    hand._snapRestoreTimer = null;
-  }, restoreDelay);
-}
-
-function scrollHandBy(hand, delta, options = {}) {
-  if (!hand || hand.scrollWidth <= hand.clientWidth) {
-    return false;
-  }
-
-  const smooth = typeof options === "boolean" ? options : Boolean(options.smooth);
-  const snapRestoreDelay =
-    typeof options === "object" && Number.isFinite(options.snapRestoreDelay)
-      ? Math.max(180, options.snapRestoreDelay)
-      : 180;
-  const maxScroll = hand.scrollWidth - hand.clientWidth;
-  const nextScroll = Math.max(0, Math.min(maxScroll, hand.scrollLeft + delta));
-  if (nextScroll === hand.scrollLeft) {
-    return false;
-  }
-
-  temporarilyDisableHandSnap(hand, snapRestoreDelay);
-  if (smooth && typeof hand.scrollTo === "function") {
-    hand.scrollTo({ left: nextScroll, behavior: "auto" });
-  } else {
-    hand.scrollLeft = nextScroll;
-  }
-  return true;
-}
-
-function scrollHandFromControl(control, direction) {
-  const panel = control.closest?.(".hand-panel");
-  const hand = panel?.querySelector(".grouped-hand") || document.querySelector(".grouped-hand");
-  if (!hand) {
-    return;
-  }
-
-  scrollHandBy(hand, direction * Math.max(220, hand.clientWidth * 0.72), {
-    smooth: true,
-    snapRestoreDelay: 320,
-  });
-}
-
-function handleWheelForHand(event, hand) {
-  if (event?.[HAND_WHEEL_HANDLED] || !hand || hand.scrollWidth <= hand.clientWidth) {
-    return false;
-  }
-
-  const delta = wheelDeltaPixels(event, hand);
-  if (!delta) {
-    return false;
-  }
-
-  const moved = scrollHandBy(hand, delta, { snapRestoreDelay: 700 });
-  if (moved && typeof event.preventDefault === "function") {
-    event[HAND_WHEEL_HANDLED] = true;
-    event.preventDefault();
-    event.stopPropagation();
-  }
-  return moved;
-}
-
-function handleHandWheel(event) {
-  handleWheelForHand(event, event.currentTarget);
-}
-
-function handFromWheelTarget(target) {
-  const closest = target.closest?.(".grouped-hand");
-  if (closest) {
-    return closest;
-  }
-
-  return target.closest?.(".hand-panel")?.querySelector(".grouped-hand") || null;
-}
-
-function handleHandPanelWheel(event) {
-  const hand = event.currentTarget?.querySelector?.(".grouped-hand");
-  handleWheelForHand(event, hand);
-}
-
-function handleDocumentHandWheel(event) {
-  const hand = handFromWheelTarget(event.target);
-  handleWheelForHand(event, hand);
-}
-
-let pendingHandScroll = null;
-let handWheelDelegationBound = false;
-
-function rememberHandScrollFrom(target) {
-  const hand = handFromWheelTarget(target);
-  if (!hand) {
-    return;
-  }
-
-  const maxScroll = Math.max(0, hand.scrollWidth - hand.clientWidth);
-  pendingHandScroll = {
-    left: hand.scrollLeft,
-    ratio: maxScroll > 0 ? hand.scrollLeft / maxScroll : 0,
-  };
-}
-
-function restorePendingHandScroll(root) {
-  if (!pendingHandScroll || !root || typeof root.querySelector !== "function") {
-    pendingHandScroll = null;
-    return;
-  }
-
-  const snapshot = pendingHandScroll;
-  pendingHandScroll = null;
-  const hand = root.querySelector(".grouped-hand");
-  if (!hand) {
-    return;
-  }
-
-  const restore = () => {
-    const maxScroll = Math.max(0, hand.scrollWidth - hand.clientWidth);
-    const left = Math.max(snapshot.left, Math.round(maxScroll * snapshot.ratio));
-    hand.scrollLeft = Math.max(0, Math.min(maxScroll, left));
-  };
-
-  temporarilyDisableHandSnap(hand);
-  restore();
-  if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
-    window.requestAnimationFrame(restore);
-  }
-}
-
-function bindHandWheelScroll(root) {
-  if (!root || typeof root.querySelectorAll !== "function") {
-    return;
-  }
-  root.querySelectorAll(".grouped-hand").forEach((hand) => {
-    hand.addEventListener("wheel", handleHandWheel, { passive: false });
-  });
-  root.querySelectorAll(".hand-panel").forEach((panel) => {
-    panel.addEventListener("wheel", handleHandPanelWheel, { passive: false });
-  });
-  if (
-    !handWheelDelegationBound &&
-    typeof document !== "undefined" &&
-    typeof document.addEventListener === "function"
-  ) {
-    document.addEventListener("wheel", handleDocumentHandWheel, { passive: false, capture: true });
-    handWheelDelegationBound = true;
-  }
 }

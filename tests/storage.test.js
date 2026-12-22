@@ -150,10 +150,28 @@ assert.strictEqual(cleaned.slam, null);
 assert.deepStrictEqual(plain(cleaned.revealedDog.map((item) => item.id)), ["trump-2"]);
 assert.deepStrictEqual(plain(cleaned.shownDiscard.map((item) => item.id)), ["trump-3"]);
 assert.deepStrictEqual(plain(cleaned.handfuls), [{ player: 1, level: "double poignée", bonus: 30, cards: [] }]);
-assert.strictEqual(cleaned.initialDeal, null);
+assert(cleaned.initialDeal.hands.every((hand) => hand.length === 18), "the hostile initial deal is not kept");
 assert.deepStrictEqual(plain(loaded.matches.versus.totals), [0, 0, 0, 0]);
 assert.strictEqual(loaded.matches.versus.dealer, null);
 assert.strictEqual(loaded.matches.versus.deals.length, 0);
+
+// Cards that do not add up: the save disappears.
+const loadCurrent = (changed) =>
+  start(memoryStorage({ [GAMES_KEY]: JSON.stringify({ version: 3, games: { versus: changed }, matches: {} }) })).state
+    .games.versus;
+const saved = () => JSON.parse(JSON.stringify(app.cloneGame(fresh(4))));
+const missing = saved();
+missing.players[1].hand.pop();
+assert.strictEqual(loadCurrent(missing), null, "a missing card");
+const twice = saved();
+twice.players[1].hand[0] = twice.players[2].hand[0];
+assert.strictEqual(loadCurrent(twice), null, "a card held twice");
+const uneven = saved();
+uneven.players[1].hand.push(uneven.players[2].hand.pop());
+assert.strictEqual(loadCurrent(uneven), null, "hand sizes that do not match the phase");
+const unfinished = saved();
+unfinished.trickComplete = true;
+assert.strictEqual(loadCurrent(unfinished).trickComplete, false, "computed from the trick");
 
 // Legacy saves: kept when playable, dealt again when the auction had started.
 const legacy = (changes) => {
@@ -180,6 +198,28 @@ const kept = loadLegacy(untouched);
 assert.strictEqual(kept.id, 71);
 assert.strictEqual(kept.dealer, 3);
 assert.strictEqual(kept.leader, 0);
+assert.strictEqual(kept.initialDeal.dog.length, 6, "the initial deal is rebuilt when every card is known");
+
+// A deal in play: rebuilt for a hidden dog, unknown once an unrecorded dog was taken.
+const inPlay = (contractId) => {
+  const game = fresh(4);
+  takeContract(app, game, 1, contractId);
+  app.completeReveal(game);
+  for (let index = 0; index < 9; index += 1) {
+    if (game.trickComplete) {
+      app.resolveTrick(game);
+    }
+    app.playCard(game, game.currentPlayer, app.legalCardsFor(game, game.currentPlayer)[0].id);
+  }
+  const old = JSON.parse(JSON.stringify(app.cloneGame(game)));
+  delete old.initialDeal;
+  delete old.revealedDog;
+  return { original: game.initialDeal, loaded: loadLegacy({ ...old, kind: "guided" }) };
+};
+const sorted = (deal) => plain({ hands: deal.hands.map((hand) => [...hand].sort()), dog: [...deal.dog].sort() });
+const hiddenDog = inPlay("gardeSans");
+assert.deepStrictEqual(sorted(hiddenDog.loaded.initialDeal), sorted(hiddenDog.original));
+assert.strictEqual(inPlay("garde").loaded.initialDeal, null);
 
 const inDog = legacy(() => ({ id: 72, phase: "dog", taker: 0, contract: { id: "garde" } }));
 const keptDog = loadLegacy(inDog);

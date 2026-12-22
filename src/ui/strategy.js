@@ -17,47 +17,54 @@
 "use strict";
 
 function renderStrategyMode() {
+  const groups = [
+    { camp: "taker", title: t("pages.strategy.attack") },
+    { camp: "defense", title: t("pages.strategy.defense") },
+  ];
   return `
-    <div class="side-stack">
-      <section class="panel">
-        <div class="panel-header">
-          <div>
-            <h2>Stratégies à travailler</h2>
-            <p>Choisissez une situation typique, jouez l'exercice lié, puis revenez ici pour consolider le raisonnement.</p>
-          </div>
-        </div>
-      </section>
-      <section class="lesson-grid">
-        ${STRATEGY_LESSONS.map(
-          (lesson) => `
-            <article class="lesson-card">
-              <h3>${escapeHtml(lesson.title)}</h3>
-              <p>${escapeHtml(lesson.text)}</p>
-              <button class="ghost-button" data-action="lesson-scenario" data-index="${lesson.scenario}">Ouvrir un exercice</button>
-            </article>
+    <div class="pg-page pg-strategy">
+      <header class="pg-hero">
+        <h2>${escapeHtml(t("pages.strategy.title"))}</h2>
+        <p>${escapeHtml(t("pages.strategy.text"))}</p>
+      </header>
+      ${groups
+        .map(
+          (group) => `
+            <section class="pg-group">
+              <h3>${escapeHtml(group.title)}</h3>
+              <div class="pg-grid">
+                ${STRATEGY_LESSONS.filter((lesson) => lesson.camp === group.camp)
+                  .map(
+                    (lesson) => `
+                      <article class="pg-card">
+                        <h4>${escapeHtml(lesson.title)}</h4>
+                        <p>${escapeHtml(lesson.text)}</p>
+                        <button type="button" class="ghost-button" data-action="lesson-scenario" data-index="${escapeHtml(lesson.scenario)}">${escapeHtml(t("pages.strategy.open"))}</button>
+                      </article>
+                    `
+                  )
+                  .join("")}
+              </div>
+            </section>
           `
-        ).join("")}
-      </section>
-      <section class="panel">
-        <div class="panel-header">
-          <div>
-            <h2>Axes d'entraînement</h2>
-            <p>Travaillez une habitude à la fois pendant vos prochaines donnes guidées.</p>
-          </div>
-        </div>
-        <div class="panel-body">
-          <ul class="reason-list">
-            <li>Avant d'enchérir: compter les bouts, les atouts et les longues utiles.</li>
-            <li>Pendant l'écart: retirer les pertes évidentes sans exposer les rois ni les bouts.</li>
-            <li>En défense: protéger les points quand un partenaire tient déjà le pli.</li>
-            <li>Après la donne: relire les plis où le coach détecte le plus gros écart.</li>
-          </ul>
-        </div>
+        )
+        .join("")}
+      <section class="pg-card">
+        <h3>${escapeHtml(t("pages.strategy.habits.title"))}</h3>
+        <ul class="pg-list">
+          ${["bid", "discard", "defend", "review"]
+            .map((key) => `<li>${escapeHtml(t(`pages.strategy.habits.${key}`))}</li>`)
+            .join("")}
+        </ul>
       </section>
     </div>
   `;
 }
 
 registerActions({
-  "lesson-scenario": (element) => useLessonScenario(Number(element.dataset.index)),
+  "lesson-scenario": (element) => {
+    showTraining("lessons");
+    useLessonScenario(Number(element.dataset.index));
+  },
+  "open-strategy": () => setMode("strategy"),
 });

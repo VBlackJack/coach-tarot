@@ -16,33 +16,230 @@
 
 "use strict";
 
+const REGIONS = ["nav", "status", "felt", "actions", "hand", "panel", "page", "dialog"];
+const GAME_REGIONS = ["status", "felt", "actions", "hand", "panel"];
+// Attributes that tell two controls apart, to give the focus back after a region is replaced.
+const FOCUS_ATTRIBUTES = ["focusKey", "action", "cardId", "mode", "index", "contract", "panel", "direction"];
+
+const renderCache = new Map();
+
+function pageContent(mode) {
+  const content =
+    mode === "home" ? renderHomeMode() : mode === "learn" ? renderLearningMode() : renderStrategyMode();
+  if (content.includes("<h1")) {
+    return content;
+  }
+  const label = MODES.find((item) => item.id === mode)?.label || "";
+  return `<h1 class="sr-only">${escapeHtml(label)}</h1>${content}`;
+}
+
+function composeView() {
+  const inGame = isGameMode();
+  const regions = Object.fromEntries(REGIONS.map((name) => [name, ""]));
+  regions.nav = renderAppSidebar();
+  regions.dialog = renderPendingConfirmation();
+  if (inGame) {
+    Object.assign(regions, renderGameRegions(state.mode));
+  } else {
+    regions.page = pageContent(state.mode);
+  }
+  const phase = inGame ? ` phase-${state.games[state.mode]?.phase || "setup"}` : "";
+  const shellClass = [
+    "app-shell",
+    state.settings.navCollapsed ? "sidebar-collapsed" : "",
+    `card-size-${state.settings.cardSize}`,
+    inGame ? "in-game" : "",
+    inGame && state.settings.sidePanelCollapsed ? "panel-collapsed" : "",
+    inGame && tableState.sheetOpen ? "sheet-open" : "",
+    inGame && tableState.navOpen ? "nav-open" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  return { inGame, shellClass, mainClass: `main mode-${state.mode}${phase}`, regions };
+}
+
+function composeShell(view) {
+  const region = (name, className, tag = "div", attributes = "") =>
+    `<${tag} class="${className}" data-region="${name}"${attributes}>${view.regions[name]}</${tag}>`;
+  return `
+    <a class="skip-link" href="#main-content">${escapeHtml(t("table.app.skip"))}</a>
+    <div class="${escapeHtml(view.shellClass)}" data-shell>
+      ${region("nav", "nav-region")}
+      <main id="main-content" class="${escapeHtml(view.mainClass)}" tabindex="-1">
+        ${region("page", "page-region", "div", view.inGame ? " hidden" : "")}
+        <div class="game" data-game${view.inGame ? "" : " hidden"}>
+          <div class="table-column">
+            ${region("status", "status-bar", "header")}
+            ${region("felt", "felt-region")}
+            ${region("actions", "action-bar")}
+            ${region("hand", "hand-region")}
+          </div>
+          ${region("panel", "game-panel", "aside", ` aria-label="${escapeHtml(t("table.panel.label"))}"`)}
+        </div>
+      </main>
+    </div>
+    ${region("dialog", "dialog-region")}
+    <div class="sr-only" role="status" data-live></div>
+  `;
+}
+
+function focusKeyOf(element) {
+  if (!element?.dataset) {
+    return "";
+  }
+  return FOCUS_ATTRIBUTES.map((name) => element.dataset[name] || "").join("|");
+}
+
+// Replaces one region and keeps the focus, the scroll positions and the open sections.
+function replaceRegion(node, html) {
+  const active = document.activeElement;
+  const hadFocus = Boolean(active && node.contains(active) && active !== node);
+  const focusKey = hadFocus ? focusKeyOf(active) : "";
+  const scrolls = new Map(
+    Array.from(node.querySelectorAll("[data-scroll-key]"), (item) => [item.dataset.scrollKey, [item.scrollTop, item.scrollLeft]])
+  );
+  const opened = new Map(
+    Array.from(node.querySelectorAll("details[data-details-key]"), (item) => [item.dataset.detailsKey, item.open])
+  );
+
+  node.innerHTML = html;
+
+  for (const item of node.querySelectorAll("details[data-details-key]")) {
+    if (opened.has(item.dataset.detailsKey)) {
+      item.open = opened.get(item.dataset.detailsKey);
+    }
+  }
+  for (const item of node.querySelectorAll("[data-scroll-key]")) {
+    const saved = scrolls.get(item.dataset.scrollKey);
+    if (saved) {
+      [item.scrollTop, item.scrollLeft] = saved;
+    }
+  }
+  if (hadFocus) {
+    const controls = Array.from(node.querySelectorAll("button, select, summary, [tabindex]"));
+    const target = controls.find((item) => focusKeyOf(item) === focusKey) || controls.find((item) => !item.disabled);
+    target?.focus({ preventScroll: true });
+  }
+}
+
+// Forgets what a region holds, so that the next render restores its controls.
+function invalidateRegion(element) {
+  const name = element.closest?.("[data-region]")?.dataset.region;
+  if (name) {
+    renderCache.delete(name);
+  }
+}
+
+function announcement(game) {
+  const parts = [];
+  if (blockedReason(game)) {
+    parts.push(blockedReason(game));
+  }
+  if (game.lastPlay && game.phase === "playing" && game.lastPlay.trickNumber === game.trickNumber) {
+    parts.push(playedSentence(game, game.lastPlay));
+  }
+  parts.push(statusHeadline(game));
+  return parts.join(" ");
+}
+
+function updateLiveRegion(app) {
+  const live = app.querySelector("[data-live]");
+  const game = isGameMode() ? getCurrentGame() : null;
+  const text = game ? announcement(game) : "";
+  if (live && live.textContent !== text) {
+    live.textContent = text;
+  }
+}
+
+// One card of the hand takes the tab stop; the arrows move inside the hand.
+function applyRovingFocus(app) {
+  const cards = Array.from(app.querySelectorAll(".hand-fan .card-button"));
+  if (cards.length === 0) {
+    return;
+  }
+  const current =
+    cards.find((card) => card.dataset.cardId === tableState.focusCardId) ||
+    cards.find((card) => card.dataset.legal === "true") ||
+    cards[0];
+  for (const card of cards) {
+    card.tabIndex = card === current ? 0 : -1;
+  }
+}
+
+// Where the focus was before the confirmation opened.
+let dialogOpener = null;
+
+function restoreDialogFocus(app) {
+  if (!dialogOpener || app.querySelector("dialog.confirm-dialog")) {
+    return;
+  }
+  const { element, key } = dialogOpener;
+  dialogOpener = null;
+  const target = element.isConnected
+    ? element
+    : Array.from(app.querySelectorAll("button, select")).find((item) => focusKeyOf(item) === key);
+  target?.focus({ preventScroll: true });
+}
+
+function openDialog(app) {
+  const dialog = app.querySelector("dialog.confirm-dialog");
+  if (!dialog || dialog.open || typeof dialog.showModal !== "function") {
+    return;
+  }
+  const active = document.activeElement;
+  dialogOpener = active && active !== document.body ? { element: active, key: focusKeyOf(active) } : null;
+  dialog.showModal();
+  dialog.querySelector('[data-action="cancel-pending"]')?.focus();
+  dialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    cancelPendingAction();
+  });
+}
+
 function render() {
   const app = document.querySelector("#app");
-  const content =
-    state.mode === "home"
-      ? renderHomeMode()
-      : state.mode === "learn"
-      ? renderLearningMode()
-      : state.mode === "strategy"
-        ? renderStrategyMode()
-        : renderGameMode(state.mode);
-  const phaseClass =
-    state.mode === "guided" || state.mode === "versus"
-      ? ` mode-${state.mode} phase-${state.games[state.mode]?.phase || "setup"}`
-      : ` mode-${state.mode}`;
-
-  app.innerHTML = `
-    <div class="app-shell ${state.settings.navCollapsed ? "sidebar-collapsed" : ""} card-size-${escapeHtml(state.settings.cardSize)}${phaseClass}">
-      ${renderAppSidebar()}
-      <main class="main${phaseClass}">${renderPendingConfirmation()}${content}</main>
-    </div>
-  `;
+  const view = composeView();
   app.onclick = handleAppClick;
   app.onchange = handleAppChange;
   app.onkeydown = handleAppKeydown;
-  bindHandWheelScroll(app);
-  restorePendingHandScroll(app);
   bindDogTestSequence();
+  bindViewportChanges();
+  bindImageFallback(app);
+
+  // Without a real DOM the whole page is written at once.
+  if (typeof app.querySelector !== "function") {
+    app.innerHTML = composeShell(view);
+    return;
+  }
+
+  if (!app.querySelector("[data-shell]")) {
+    app.innerHTML = composeShell(view);
+    renderCache.clear();
+    for (const name of REGIONS) {
+      renderCache.set(name, view.regions[name]);
+    }
+  } else {
+    const shell = app.querySelector("[data-shell]");
+    const main = app.querySelector("#main-content");
+    if (shell.className !== view.shellClass) {
+      shell.className = view.shellClass;
+    }
+    if (main.className !== view.mainClass) {
+      main.className = view.mainClass;
+    }
+    app.querySelector('[data-region="page"]').hidden = view.inGame;
+    app.querySelector("[data-game]").hidden = !view.inGame;
+    for (const name of REGIONS) {
+      if (renderCache.get(name) !== view.regions[name]) {
+        replaceRegion(app.querySelector(`[data-region="${name}"]`), view.regions[name]);
+        renderCache.set(name, view.regions[name]);
+      }
+    }
+  }
+  applyRovingFocus(app);
+  openDialog(app);
+  restoreDialogFocus(app);
+  updateLiveRegion(app);
 }
 
 function renderPendingConfirmation() {
@@ -50,18 +247,14 @@ function renderPendingConfirmation() {
     return "";
   }
   return `
-    <section class="panel phase-panel" role="alertdialog">
-      <div class="panel-header">
-        <div>
-          <h2>${escapeHtml(t("game.ui.confirmTitle"))}</h2>
-          <p>${escapeHtml(t("game.ui.confirmDetail"))}</p>
-        </div>
-        <div class="top-actions">
-          <button class="ghost-button" data-action="cancel-pending">${escapeHtml(t("game.ui.cancel"))}</button>
-          <button class="primary-button" data-action="confirm-pending">${escapeHtml(t("game.ui.confirm"))}</button>
-        </div>
+    <dialog class="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-detail">
+      <h2 id="confirm-title">${escapeHtml(t("game.ui.confirmTitle"))}</h2>
+      <p id="confirm-detail">${escapeHtml(t("game.ui.confirmDetail"))}</p>
+      <div class="dialog-buttons">
+        <button type="button" class="ghost-button" data-action="cancel-pending">${escapeHtml(t("table.dialog.keep"))}</button>
+        <button type="button" class="danger-button" data-action="confirm-pending">${escapeHtml(t("game.ui.confirm"))}</button>
       </div>
-    </section>
+    </dialog>
   `;
 }
 

@@ -16,33 +16,27 @@
 
 "use strict";
 
+const GAME_MODE_IDS = ["guided", "versus"];
+// Choices of the start card, kept until the page is reloaded.
+const homeChoice = { mode: "guided" };
+
 function isResumableGame(game) {
   return Boolean(game && !FINISHED_PHASES.includes(game.phase));
 }
 
 function gamePhaseLabel(game) {
   if (!game) {
-    return "Aucune donne";
-  }
-  if (game.phase === "bidding") {
-    return "Enchères";
+    return t("pages.phase.none");
   }
   if (game.phase === "call") {
     return t("game.ui.callTitle");
   }
-  if (game.phase === "dog" || game.phase === "reveal") {
-    return "Chien";
-  }
-  if (game.phase === "discard") {
-    return "Écart";
-  }
   if (game.phase === "playing") {
-    return `Pli ${Math.min(game.trickNumber, game.totalTricks || 18)} / ${game.totalTricks || 18}`;
+    const total = game.totalTricks || 18;
+    return t("pages.phase.playing", { trick: Math.min(game.trickNumber, total), total });
   }
-  if (game.phase === "ended") {
-    return "Terminée";
-  }
-  return "Donne passée";
+  const key = game.phase === "reveal" ? "dog" : game.phase === "cancelled" ? "passedOut" : game.phase;
+  return t(`pages.phase.${key}`);
 }
 
 function gameResumeText(game) {
@@ -50,185 +44,238 @@ function gameResumeText(game) {
     return "";
   }
 
-  const contract = game.contract?.name || "contrat à déterminer";
-  const playerCount = `${game.playerCount} joueurs`;
+  const parts = [t("pages.resumeText.players", { count: game.playerCount }), gamePhaseLabel(game)];
   if (game.phase === "bidding") {
-    const bidderText = game.bidding.currentPlayer === 0 ? "à vous de parler" : `${playerName(game, game.bidding.currentPlayer)} doit parler`;
-    return `${playerCount} · ${gamePhaseLabel(game)} · ${bidderText}`;
+    parts.push(
+      game.bidding.currentPlayer === 0
+        ? t("pages.resumeText.yourTurn")
+        : t("pages.resumeText.otherTurn", { player: playerName(game, game.bidding.currentPlayer) })
+    );
+  } else {
+    parts.push(game.contract?.name || t("pages.resumeText.noContract"));
   }
-  if (game.phase === "playing") {
-    return `${playerCount} · ${gamePhaseLabel(game)} · ${contract}`;
-  }
-  return `${playerCount} · ${gamePhaseLabel(game)} · ${contract}`;
+  return parts.join(" · ");
 }
 
-function homeRecommendation(stats) {
-  if (stats.learningAttempts < 3) {
-    return {
-      title: "Prochaine étape: apprendre les cartes jouables",
-      text: "Commencez par quelques scénarios courts avant une donne complète.",
-      action: "Faire un exercice",
-      actionType: "set-mode",
-      mode: "learn",
-    };
+function successRate(successes, attempts) {
+  return attempts > 0 ? Math.round((successes / attempts) * 100) : 0;
+}
+
+function renderModeName(mode) {
+  return escapeHtml(t(`pages.home.mode.${mode}.name`));
+}
+
+function renderChoice(action, value, selected, content, focus) {
+  return `
+    <button type="button" class="pg-choice ${selected ? "active" : ""}" data-action="${escapeHtml(action)}" data-value="${escapeHtml(value)}" data-focus-key="${escapeHtml(focus)}" aria-pressed="${selected ? "true" : "false"}">${content}</button>
+  `;
+}
+
+function renderStartForm(primary) {
+  return `
+    <fieldset class="pg-field">
+      <legend>${escapeHtml(t("pages.home.start.players"))}</legend>
+      <div class="pg-choices pg-choices-inline">
+        ${Object.keys(PLAYER_PRESETS)
+          .map((count) =>
+            renderChoice(
+              "home-players",
+              count,
+              Number(count) === state.settings.playerCount,
+              escapeHtml(t("pages.home.start.playersOption", { count })),
+              `players-${count}`
+            )
+          )
+          .join("")}
+      </div>
+    </fieldset>
+    <fieldset class="pg-field">
+      <legend>${escapeHtml(t("pages.home.start.mode"))}</legend>
+      <div class="pg-choices">
+        ${GAME_MODE_IDS.map((mode) =>
+          renderChoice(
+            "home-mode",
+            mode,
+            homeChoice.mode === mode,
+            `<strong>${renderModeName(mode)}</strong> <span>${escapeHtml(t(`pages.home.mode.${mode}.text`))}</span>`,
+            `mode-${mode}`
+          )
+        ).join("")}
+      </div>
+    </fieldset>
+    <button type="button" class="${primary ? "primary-button pg-main-action" : "ghost-button pg-main-action"}" data-action="home-start">${escapeHtml(t("pages.home.start.button"))}</button>
+  `;
+}
+
+function renderPlayCard() {
+  const resumable = GAME_MODE_IDS.map((mode) => ({ mode, game: state.games[mode] })).filter((entry) =>
+    isResumableGame(entry.game)
+  );
+  if (resumable.length === 0) {
+    return `
+      <section class="pg-card pg-play" aria-label="${escapeHtml(t("pages.home.start.title"))}">
+        <h3>${escapeHtml(t("pages.home.start.title"))}</h3>
+        ${renderStartForm(true)}
+      </section>
+    `;
   }
-  if (stats.gamesFinished === 0) {
-    return {
-      title: "Prochaine étape: première partie guidée",
-      text: "Le coach vous accompagne sur les enchères, le chien, l'écart et les premiers plis.",
-      action: "Première partie",
-      actionType: "first-game",
-      mode: "guided",
-    };
+
+  // The mode played last comes first and carries the only primary button.
+  resumable.sort((a, b) => Number(b.mode === state.stats.lastMode) - Number(a.mode === state.stats.lastMode));
+  return `
+    <section class="pg-card pg-play" aria-label="${escapeHtml(t("pages.home.resume.title"))}">
+      <h3>${escapeHtml(t("pages.home.resume.title"))}</h3>
+      ${resumable
+        .map(
+          ({ mode, game }, position) => `
+            <div class="pg-resume">
+              <div>
+                <strong>${renderModeName(mode)}</strong>
+                <span>${escapeHtml(gameResumeText(game))}</span>
+              </div>
+              <div class="pg-buttons">
+                <button type="button" class="${position === 0 ? "primary-button" : "ghost-button"}" data-action="set-mode" data-mode="${escapeHtml(mode)}">${escapeHtml(t("pages.home.resume.button"))}</button>
+                <button type="button" class="ghost-button" data-action="new-game" data-mode="${escapeHtml(mode)}">${escapeHtml(t("pages.home.resume.other"))}</button>
+              </div>
+            </div>
+          `
+        )
+        .join("")}
+      <details class="pg-more" data-details-key="home-start">
+        <summary>${escapeHtml(t("pages.home.start.title"))}</summary>
+        ${renderStartForm(false)}
+      </details>
+    </section>
+  `;
+}
+
+function renderTrainingCard(stats) {
+  const items = [
+    ...DRILL_TYPES.map((type) => {
+      const record = stats.drills[type];
+      return {
+        view: type,
+        title: t(`pages.learn.tabs.${type}`),
+        text: record.attempts
+          ? t("pages.home.training.record", { best: record.best, rate: successRate(record.successes, record.attempts) })
+          : t("pages.home.training.fresh"),
+      };
+    }),
+    { view: "lessons", title: t("pages.home.training.lessons"), text: t("pages.home.training.lessonsText") },
+  ];
+  const row = (action, view, title, text) => `
+    <button type="button" class="pg-row" data-action="${escapeHtml(action)}" data-view="${escapeHtml(view)}">
+      <strong>${escapeHtml(title)}</strong>
+      <span>${escapeHtml(text)}</span>
+    </button>
+  `;
+
+  return `
+    <section class="pg-card pg-training">
+      <h3>${escapeHtml(t("pages.home.training.title"))}</h3>
+      <p>${escapeHtml(t("pages.home.training.text"))}</p>
+      <div class="pg-rows">
+        ${items.map((item) => row("open-training", item.view, item.title, item.text)).join("")}
+        ${row("open-strategy", "strategy", t("pages.home.training.strategy"), t("pages.home.training.strategyText"))}
+      </div>
+    </section>
+  `;
+}
+
+// Only what has something to show.
+function renderHomeProgress(stats) {
+  const drills = Object.values(stats.drills);
+  const attempts = drills.reduce((sum, record) => sum + record.attempts, 0);
+  const successes = drills.reduce((sum, record) => sum + record.successes, 0);
+  const figures = [
+    ...(stats.gamesFinished
+      ? [
+          ["games", stats.gamesFinished],
+          ["wins", stats.userWins],
+        ]
+      : []),
+    ...(attempts
+      ? [
+          ["drills", attempts],
+          ["rate", successRate(successes, attempts)],
+          ["best", Math.max(...drills.map((record) => record.best))],
+        ]
+      : []),
+    ...(stats.learningAttempts
+      ? [
+          ["lessons", stats.learningAttempts],
+          ["goodLessons", stats.goodLearningChoices],
+        ]
+      : []),
+  ];
+  if (figures.length === 0) {
+    return "";
   }
-  if (stats.cumulativeCoachGap > 80) {
-    return {
-      title: "Prochaine étape: revoir les choix coûteux",
-      text: "Vos derniers écarts avec le coach indiquent que le replay et les analyses seront utiles.",
-      action: "Continuer guidé",
-      actionType: "set-mode",
-      mode: "guided",
-    };
-  }
-  return {
-    title: "Prochaine étape: consolider en partie libre",
-    text: "Vous avez les bases. Jouez une donne contre l'ordinateur et gardez l'analyse après coup.",
-    action: "Jouer libre",
-    actionType: "set-mode",
-    mode: "versus",
-  };
+
+  return `
+    <section class="pg-card pg-progress">
+      <h3>${escapeHtml(t("pages.home.progress.title"))}</h3>
+      <dl class="pg-figures">
+        ${figures
+          .map(
+            ([key, value]) => `
+              <div>
+                <dt>${escapeHtml(t(`pages.home.progress.${key}`))}</dt>
+                <dd>${escapeHtml(value)}</dd>
+              </div>
+            `
+          )
+          .join("")}
+      </dl>
+    </section>
+  `;
 }
 
 function renderHomeMode() {
   const stats = sanitizeProgress(state.stats);
-  const recommendation = homeRecommendation(stats);
-  const resumableGames = ["guided", "versus"]
-    .map((mode) => ({ mode, game: state.games[mode] }))
-    .filter((entry) => isResumableGame(entry.game));
-  const quickModes = [
-    {
-      id: "learn",
-      title: "Apprendre une règle",
-      text: "Scénarios courts, cartes jouables et comparaison immédiate avec le coach.",
-      action: "Commencer",
-      actionType: "set-mode",
-    },
-    {
-      id: "guided",
-      title: "Jouer une donne guidée",
-      text: "Enchères, chien, écart et conseils pendant une partie complète.",
-      action: isResumableGame(state.games.guided) ? "Continuer" : "Nouvelle donne",
-      actionType: isResumableGame(state.games.guided) ? "set-mode" : "new-game",
-    },
-    {
-      id: "versus",
-      title: "Affronter l'ordinateur",
-      text: "Partie libre contre des adversaires paramétrés, analyse après coup et score local.",
-      action: isResumableGame(state.games.versus) ? "Continuer" : "Nouvelle donne",
-      actionType: isResumableGame(state.games.versus) ? "set-mode" : "new-game",
-    },
-    {
-      id: "strategy",
-      title: "Réviser la stratégie",
-      text: "Feuille de route pour enchérir, défendre, attaquer et protéger les bouts.",
-      action: "Explorer",
-      actionType: "set-mode",
-    },
-  ];
-  const settingsPanel = `
-    <section class="panel home-settings-panel">
-      <div class="panel-header">
-        <div>
-          <h2>Préférences de table</h2>
-          <p>Ces réglages s'appliqueront aux prochaines donnes.</p>
-        </div>
-      </div>
-      <div class="panel-body">
-        <div class="top-actions side-settings-controls home-settings-grid">${renderSettingsControls({ includeRestart: false })}</div>
-      </div>
-    </section>
-  `;
-
   return `
-    <div class="home-workspace">
-      <section class="home-hero panel">
-        <div class="home-copy">
-          <span class="pill gold">Tableau de bord</span>
-          <h2>Choisissez votre prochaine donne</h2>
-          <p>Accédez vite aux exercices, aux parties guidées et aux analyses sans traverser l'interface de jeu.</p>
-        </div>
-        <div class="home-stats">
-          <div class="stat"><strong>${stats.learningAttempts}</strong><span>Choix analysés</span></div>
-          <div class="stat"><strong>${stats.gamesFinished}</strong><span>Parties finies</span></div>
-          <div class="stat"><strong>${stats.userWins}</strong><span>Victoires joueur</span></div>
-        </div>
-      </section>
-      <section class="home-next-step panel">
-        <div>
-          <span class="pill gold">Recommandé</span>
-          <h2>${escapeHtml(recommendation.title)}</h2>
-          <p>${escapeHtml(recommendation.text)}</p>
-        </div>
-        <button class="primary-button" data-action="${escapeHtml(recommendation.actionType)}" data-mode="${escapeHtml(recommendation.mode)}">${escapeHtml(recommendation.action)}</button>
-      </section>
-      ${settingsPanel}
-      ${
-        resumableGames.length > 0
-          ? `<section class="resume-panel panel" aria-label="Donnes en cours">
-              <div class="panel-header">
-                <div>
-                  <h2>Continuer la donne</h2>
-                  <p>Reprenez exactement là où la table s'est arrêtée.</p>
-                </div>
-              </div>
-              <div class="panel-body resume-grid">
-                ${resumableGames
-                  .map(
-                    ({ mode, game }) => `
-                      <article class="resume-card">
-                        <div>
-                          <strong>${escapeHtml(mode === "guided" ? "Partie guidée" : "Contre ordinateur")}</strong>
-                          <span>${escapeHtml(gameResumeText(game))}</span>
-                        </div>
-                        <div class="resume-actions">
-                          <button class="primary-button" data-action="set-mode" data-mode="${escapeHtml(mode)}">Continuer</button>
-                          <button class="ghost-button" data-action="new-game" data-mode="${escapeHtml(mode)}">Nouvelle donne</button>
-                        </div>
-                      </article>
-                    `
-                  )
-                  .join("")}
-              </div>
-            </section>`
-          : ""
-      }
-      <section class="home-actions" aria-label="Entrées principales">
-        ${quickModes
-          .map(
-            (mode) => `
-              <article class="lesson-card home-card">
-                <h3>${escapeHtml(mode.title)}</h3>
-                <p>${escapeHtml(mode.text)}</p>
-                <div class="home-card-actions">
-                  <button class="primary-button" data-action="${escapeHtml(mode.actionType)}" data-mode="${escapeHtml(mode.id)}">${escapeHtml(mode.action)}</button>
-                  ${
-                    mode.actionType !== "first-game" &&
-                    (mode.id === "guided" || mode.id === "versus") &&
-                    isResumableGame(state.games[mode.id])
-                      ? `<button class="ghost-button" data-action="new-game" data-mode="${escapeHtml(mode.id)}">Nouvelle donne</button>`
-                      : ""
-                  }
-                </div>
-              </article>
-            `
-          )
-          .join("")}
-      </section>
+    <div class="pg-page pg-home">
+      <header class="pg-hero">
+        <h2>${escapeHtml(t("pages.home.title"))}</h2>
+        <p>${escapeHtml(t("pages.home.intro"))}</p>
+      </header>
+      ${renderPlayCard()}
+      ${renderTrainingCard(stats)}
+      ${renderHomeProgress(stats)}
+      <details class="pg-card pg-settings" data-details-key="home-settings">
+        <summary>${escapeHtml(t("pages.home.settings.title"))}</summary>
+        <div class="pg-settings-grid">${renderSettingsControls({ includeRestart: false, includePlayerCount: false })}</div>
+      </details>
     </div>
   `;
 }
 
+// The very first game gets the beginner setup; it is a four player table.
+function startHomeGame() {
+  const mode = homeChoice.mode;
+  if (mode === "guided" && state.settings.playerCount === 4 && state.stats.gamesFinished === 0) {
+    startFirstGame();
+    return;
+  }
+  if (mode === "guided" && !coachAllowsHint() && !coachAllowsReview()) {
+    state.settings.coachMode = "full";
+  }
+  startNewGameMode(mode);
+}
+
 registerActions({
-  "first-game": () => startFirstGame(),
+  "home-players": (element) => {
+    setPlayerCount(Number(element.dataset.value));
+    focusPageElement(`players-${element.dataset.value}`);
+  },
+  "home-mode": (element) => {
+    if (!GAME_MODE_IDS.includes(element.dataset.value)) {
+      return;
+    }
+    homeChoice.mode = element.dataset.value;
+    render();
+    focusPageElement(`mode-${homeChoice.mode}`);
+  },
+  "home-start": () => startHomeGame(),
   "new-game": (element) => startNewGameMode(element.dataset.mode),
 });

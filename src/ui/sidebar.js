@@ -16,627 +16,544 @@
 
 "use strict";
 
-function gameNeedsActionPanel(game) {
-  if (!game || FINISHED_PHASES.includes(game.phase)) {
-    return false;
-  }
-  if (game.phase === "bidding") {
-    return game.bidding.currentPlayer === 0;
-  }
-  if (availableHandful(game, 0)) {
-    return true;
-  }
-  return false;
-}
+const GAME_TABS = ["coach", "score", "history", "settings"];
+const PERCENT = 100;
+const PLAYED_CARDS_SHOWN = 24;
+const LOG_ENTRIES_SHOWN = 12;
 
-function renderGameStatusPanel(game, isGuided, target, contractName, bouts) {
+// ---- shared blocks ----
+
+function renderDetailsPanel(key, title, body, open = false) {
   return `
-    <section class="panel">
-      <div class="panel-header">
-        <div>
-          <h2>${isGuided ? "Coach de partie" : "Partie contre ordinateur"}</h2>
-          <p>${isGuided ? "Le coach compare votre coup avec les simulations." : "Mode libre avec aide, indice et analyse automatique de vos coups."}</p>
-        </div>
-        <span class="pill mode-pill">${isGuided ? "Guidé" : "Libre"}</span>
-      </div>
-      <div class="panel-body">
-        <div class="stat-grid">
-          <div class="stat"><strong>${formatPoints(teamPoints(game, "taker"))}</strong><span>Points preneur</span></div>
-          <div class="stat"><strong>${formatPoints(target)}</strong><span>Objectif actuel</span></div>
-          <div class="stat"><strong>${bouts}</strong><span>Bouts preneur</span></div>
-          <div class="stat"><strong>${escapeHtml(contractName)}</strong><span>Contrat</span></div>
-        </div>
-        ${
-          game.feedback
-            ? `<div class="hint-card best-hint feedback-card"><h3>Retour</h3><p>${escapeHtml(game.feedback)}</p></div>`
-            : ""
-        }
-      </div>
-    </section>
+    <details class="panel details-panel" data-details-key="${escapeHtml(key)}" ${open ? "open" : ""}>
+      <summary class="panel-summary"><h3>${escapeHtml(title)}</h3></summary>
+      <div class="panel-body">${body}</div>
+    </details>
   `;
 }
+
+function renderPanelSection(title, body) {
+  return `<section class="panel-section"><h3>${escapeHtml(title)}</h3>${body}</section>`;
+}
+
+function renderParagraph(text, className = "panel-copy") {
+  return `<p class="${className}">${escapeHtml(text)}</p>`;
+}
+
+function renderReasons(reasons) {
+  return `<ul class="reason-list">${reasons.map((reason) => `<li>${escapeHtml(reason)}</li>`).join("")}</ul>`;
+}
+
+// ---- coach tab ----
+
+function renderThinking() {
+  return renderParagraph(t("table.coach.thinking"), "panel-copy thinking");
+}
+
+function renderEstimateBars(advice) {
+  return `<ul class="estimate-list">${CONTRACT_ORDER.map((contractId) => {
+    const rate = Math.round(advice.estimates[contractId].success * PERCENT);
+    const recommended = advice.recommended === contractId;
+    return `
+      <li class="${recommended ? "recommended" : ""}">
+        <span class="estimate-name">${escapeHtml(CONTRACTS[contractId].name)}${
+          recommended ? ` <span class="pill gold">${escapeHtml(t("table.coach.advised"))}</span>` : ""
+        }</span>
+        <span class="estimate-bar" aria-hidden="true"><span style="width: ${rate}%"></span></span>
+        <span class="estimate-value">${escapeHtml(t("table.coach.success", { rate }))}</span>
+      </li>`;
+  }).join("")}</ul>`;
+}
+
+function renderBiddingCoach(game) {
+  if (game.bidding.currentPlayer !== 0) {
+    return renderPanelSection(t("table.coach.bidTitle"), renderParagraph(t("table.coach.bidLater")));
+  }
+  const advice = computedAdvice(game);
+  if (!advice) {
+    return renderPanelSection(t("table.coach.bidTitle"), renderThinking());
+  }
+  return renderPanelSection(
+    t("table.coach.bidTitle"),
+    `<p class="verdict">${escapeHtml(t("table.coach.recommendation", { bid: bidFullLabel(advice.recommended) }))}</p>
+    ${renderEstimateBars(advice)}
+    ${renderReasons(advice.reasons)}`
+  );
+}
+
+function renderCallCoach(game) {
+  if (game.taker !== 0) {
+    return renderPanelSection(t("game.ui.callTitle"), renderParagraph(t("game.ui.callWaiting")));
+  }
+  const call = suggestedCall(game);
+  return renderPanelSection(
+    t("game.ui.callTitle"),
+    `<p class="verdict">${escapeHtml(t("table.coach.recommendation", { bid: cardName(cardById(call.cardId)) }))}</p>${renderReasons(call.reasons)}`
+  );
+}
+
+// What the suggested discard changes, computed from the hand itself.
+function discardReasons(game, cards) {
+  const ids = new Set(cards.map((card) => card.id));
+  const kept = game.players[0].hand.filter((card) => !ids.has(card.id));
+  const emptied = SUITS.filter(
+    (suit) => cards.some((card) => card.suit === suit.id) && !kept.some((card) => card.suit === suit.id)
+  ).map((suit) => suit.name);
+  const reasons = [t("table.coach.discardPoints", { points: pointsText(pointsOf(cards)) })];
+  if (emptied.length > 0) {
+    reasons.push(t("table.coach.discardVoid", { suits: emptied.join(", ") }));
+  }
+  reasons.push(t("table.coach.discardRule"));
+  return reasons;
+}
+
+function renderDiscardCoach(game) {
+  const ids = computedDiscard(game);
+  if (!ids) {
+    return renderPanelSection(t("table.coach.discardTitle"), renderThinking());
+  }
+  const cards = ids.map((id) => game.players[0].hand.find((card) => card.id === id)).filter(Boolean);
+  return renderPanelSection(
+    t("table.coach.discardTitle"),
+    `<div class="card-strip">${cards.map((card) => renderMiniCard(card)).join("")}</div>${renderReasons(discardReasons(game, cards))}`
+  );
+}
+
+function renderEquivalentBadge(analysis, index) {
+  return analysis.equivalent && index > 0
+    ? ` <span class="pill">${escapeHtml(t("table.coach.equivalent"))}</span>`
+    : "";
+}
+
+function rateText(analysis) {
+  return Number.isFinite(analysis.contractRate)
+    ? t("table.coach.rate", { rate: Math.round(analysis.contractRate * PERCENT) })
+    : "";
+}
+
+function renderRankedCards(game) {
+  const selectedId = game.hintSelectedId || game.hint[0].card.id;
+  const caption = game.hint.some((analysis) => Number.isFinite(analysis.contractRate))
+    ? `<p class="ranked-caption">${escapeHtml(t("table.coach.rateCaption"))}</p>`
+    : "";
+  return `${caption}<ol class="ranked-list">${game.hint
+    .map((analysis, index) => {
+      const selected = analysis.card.id === selectedId;
+      const [first, ...others] = analysis.reasons || [];
+      return `
+        <li>
+          <button type="button" class="ranked-card${selected ? " active" : ""}" data-action="select-game-hint" data-card-id="${escapeHtml(
+            analysis.card.id
+          )}" aria-expanded="${selected}">
+            <span class="ranked-name">${escapeHtml(cardName(analysis.card))}${renderEquivalentBadge(analysis, index)}</span>
+            <span class="ranked-rate">${escapeHtml(rateText(analysis))}</span>
+          </button>
+          ${
+            selected && first
+              ? `<p class="reason-main">${escapeHtml(first)}</p>${others.length ? renderReasons(others) : ""}`
+              : ""
+          }
+        </li>`;
+    })
+    .join("")}</ol>`;
+}
+
+// The card just played against the advised one.
+function renderComparisonOfCards(review) {
+  const gap = review.bestScore - review.playedScore;
+  const same = review.played.id === review.best.id;
+  const reason = (same ? review.playedReasons : review.bestReasons)?.[0] || "";
+  return `
+    <p class="verdict">${escapeHtml(choiceQuality(gap).label)}</p>
+    <dl class="compare-pair">
+      <div><dt>${escapeHtml(t("table.coach.played"))}</dt><dd>${renderMiniCard(review.played)}</dd></div>
+      <div><dt>${escapeHtml(t("table.coach.best"))}</dt><dd>${renderMiniCard(review.best)}</dd></div>
+    </dl>
+    ${reason ? renderParagraph(reason, "reason-main") : ""}
+  `;
+}
+
+function latestCardReview(game) {
+  const pending = game.pendingUserReview;
+  if (pending && pending.trickNumber === game.trickNumber) {
+    return {
+      played: pending.played.card,
+      playedScore: pending.played.score,
+      playedReasons: pending.played.reasons,
+      best: pending.best.card,
+      bestScore: pending.best.score,
+      bestReasons: pending.best.reasons,
+    };
+  }
+  return (game.trickReviews || []).find((review) => review.userReview)?.userReview || null;
+}
+
+function renderPlayCoach(game) {
+  if (tableState.thinking === "hint") {
+    return renderPanelSection(t("game.play.hintTitle"), renderThinking());
+  }
+  if (isUserPlaying(game) && game.hint?.length) {
+    return renderPanelSection(game.hintTitle || t("game.play.hintTitle"), renderRankedCards(game));
+  }
+  const review = coachAllowsReview() ? latestCardReview(game) : null;
+  if (review) {
+    return renderPanelSection(t("table.coach.reviewTitle"), renderComparisonOfCards(review));
+  }
+  return renderPanelSection(
+    t("table.tab.coach"),
+    renderParagraph(t(coachAllowsHint() ? "table.coach.askBefore" : "table.coach.reviewAfter"))
+  );
+}
+
+function renderEndCoach(game) {
+  if (matches(NARROW_QUERY)) {
+    return renderPanelSection(t("table.tab.coach"), renderParagraph(t("table.coach.ended")));
+  }
+  const toReview = choicesToReview(game);
+  return renderPanelSection(
+    t("table.coach.toReview"),
+    toReview.length ? toReview.map(renderReviewedChoice).join("") : renderParagraph(t("table.coach.nothingToReview"))
+  );
+}
+
+function renderCoachTab(game) {
+  if (coachMode() === "none") {
+    return renderPanelSection(t("table.tab.coach"), renderParagraph(t("table.coach.off")));
+  }
+  if (game.phase === "bidding") {
+    return coachAllowsHint()
+      ? renderBiddingCoach(game)
+      : renderPanelSection(t("table.tab.coach"), renderParagraph(t("table.coach.reviewAfter")));
+  }
+  if (game.phase === "call" && coachAllowsHint()) {
+    return renderCallCoach(game);
+  }
+  if (isDiscarding(game) && coachAllowsHint()) {
+    return renderDiscardCoach(game);
+  }
+  if (game.phase === "playing") {
+    return renderPlayCoach(game);
+  }
+  if (game.phase === "ended") {
+    return renderEndCoach(game);
+  }
+  const key = ["dog", "reveal"].includes(game.phase) ? game.phase : "idle";
+  return renderPanelSection(t("table.tab.coach"), renderParagraph(t(`table.coach.${key}`)));
+}
+
+// ---- score tab ----
+
+function renderPointsNow(game) {
+  const score = publicScore(game, 0);
+  const rows = [
+    [t("table.score.takerPoints"), formatPoints(score.takerPoints)],
+    [t("table.score.defensePoints"), formatPoints(score.defensePoints)],
+    [t("table.score.bouts"), score.bouts],
+    [t("table.score.target"), formatPoints(score.target)],
+  ];
+  const notes = [];
+  if (score.hiddenCards > 0) {
+    notes.push(t("table.score.hidden", { count: score.hiddenCards }));
+  }
+  if (score.partnerUnknown) {
+    notes.push(t("table.score.partnerUnknown"));
+  }
+  return renderPanelSection(
+    t("table.score.now"),
+    `<dl class="score-facts">${rows
+      .map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`)
+      .join("")}</dl>
+    <ul class="target-list">${BOUT_TARGETS.map(
+      (target, bouts) =>
+        `<li class="${game.taker !== null && bouts === score.bouts ? "current" : ""}">${escapeHtml(
+          t("table.score.targetFor", { count: bouts, target })
+        )}</li>`
+    ).join("")}</ul>
+    ${notes.map((note) => renderParagraph(note)).join("")}`
+  );
+}
+
+// Short column head with the full name for assistive technology.
+function renderSeatHead(layout, names, seat) {
+  const short = t(`table.score.seatShort.${seatPosition(layout, seat)}`);
+  return `<th scope="col" class="num" title="${escapeHtml(names[seat])}"><span aria-hidden="true">${escapeHtml(
+    short
+  )}</span><span class="sr-only">${escapeHtml(names[seat])}</span></th>`;
+}
+
+function renderScoreSheet(game) {
+  const match = currentMatch();
+  if (match.deals.length === 0) {
+    return renderPanelSection(t("table.score.sheet"), renderParagraph(t("table.score.sheetEmpty")));
+  }
+  const seats = Array.from({ length: match.playerCount }, (_, seat) => seat);
+  const names = playerNamesForCount(match.playerCount);
+  const layout = { playerCount: match.playerCount };
+  const taker = (deal) =>
+    deal.partner === null || deal.partner === undefined
+      ? names[deal.taker]
+      : t("table.score.takerAndPartner", { taker: names[deal.taker], partner: names[deal.partner] });
+  return renderPanelSection(
+    t("table.score.sheet"),
+    `<div class="sheet-scroll" data-scroll-key="sheet">
+      <table class="score-sheet">
+        <thead><tr>
+          <th scope="col">${escapeHtml(t("table.score.deal"))}</th>
+          <th scope="col">${escapeHtml(t("table.score.contract"))}</th>
+          ${seats.map((seat) => renderSeatHead(layout, names, seat)).join("")}
+        </tr></thead>
+        <tbody>${match.deals
+          .map(
+            (deal) => `<tr>
+              <th scope="row">${escapeHtml(deal.dealNumber)}</th>
+              <td class="sheet-contract"><span>${escapeHtml(bidLabel(deal.contractId))} ${escapeHtml(
+                formatSignedPoints(deal.delta)
+              )}</span><span class="sheet-taker">${escapeHtml(taker(deal))}</span></td>
+              ${seats.map((seat) => `<td class="num">${escapeHtml(formatSignedPoints(deal.scores[seat]))}</td>`).join("")}
+            </tr>`
+          )
+          .join("")}</tbody>
+        <tfoot><tr>
+          <th scope="row" colspan="2">${escapeHtml(t("table.score.total"))}</th>
+          ${seats.map((seat) => `<td class="num">${escapeHtml(formatSignedPoints(match.totals[seat]))}</td>`).join("")}
+        </tr></tfoot>
+      </table>
+    </div>`
+  );
+}
+
+function renderProgressPanel() {
+  const stats = sanitizeProgress(state.stats);
+  const averageGap = stats.analyzedGameChoices > 0 ? stats.cumulativeCoachGap / stats.analyzedGameChoices : 0;
+  const rows = [
+    ["learningAttempts", stats.learningAttempts],
+    ["goodLearningChoices", stats.goodLearningChoices],
+    ["gamesFinished", stats.gamesFinished],
+    ["userWins", stats.userWins],
+    ["userScore", formatSignedPoints(stats.cumulativeUserScore)],
+    ["takerScore", formatSignedPoints(stats.cumulativeTakerScore)],
+    ["defenseScore", formatSignedPoints(stats.cumulativeDefenseScore)],
+    ["coachGap", formatPoints(averageGap)],
+  ];
+  return renderDetailsPanel(
+    "progress",
+    t("table.progress.title"),
+    `<dl class="score-facts">${rows
+      .map(([key, value]) => `<div><dt>${escapeHtml(t(`table.progress.${key}`))}</dt><dd>${escapeHtml(value)}</dd></div>`)
+      .join("")}</dl>`
+  );
+}
+
+function renderScoreTab(game) {
+  return `${renderPointsNow(game)}${renderScoreSheet(game)}${renderProgressPanel()}`;
+}
+
+// ---- tricks tab ----
 
 function replayStepExplanation(game, review, step) {
   const visibleCards = review.cards.slice(0, step);
   const lastEntry = visibleCards[visibleCards.length - 1];
   const currentWinner = getWinningEntry(visibleCards);
   if (!lastEntry || !currentWinner) {
-    return "Aucune carte visible dans ce replay.";
+    return t("table.tricks.nothingShown");
   }
   if (step < review.cards.length) {
-    return `${playerName(game, lastEntry.player)} joue ${cardName(lastEntry.card)}. À ce moment, ${playerName(
-      game,
-      currentWinner.player
-    )} tient provisoirement le pli avec ${cardName(currentWinner.card)}.`;
+    const holder = currentWinner.player;
+    return `${playedSentence(game, lastEntry)} ${tSeat("table.tricks.holds", holder, {
+      player: playerName(game, holder),
+      best: cardName(currentWinner.card),
+    })}`;
   }
   return review.explanation || explainTrickWinner(review.cards, review.winner, game);
 }
 
-function renderPreviousTrickPanel(game) {
+function renderReplay(game) {
   const reviews = game.trickReviews || [];
   const { review, index } = activeReplayReview(game);
   if (!review) {
-    return renderDetailsPanel(
-      "Replay de pli",
-      "Aucun pli terminé pour le moment.",
-      `<div class="hint-card"><p>Le replay carte par carte apparaîtra ici après le premier pli terminé.</p></div>`,
-      true,
-      "previous-trick-panel"
-    );
+    return renderPanelSection(t("table.tricks.replay"), renderParagraph(t("table.tricks.none")));
   }
-
   const step = activeReplayStep(game, review);
-  const stepExplanation = replayStepExplanation(game, review, step);
-  const body = `
-    <div class="previous-trick">
-      <div class="replay-toolbar">
-        <button class="ghost-button" data-action="replay-older" ${index >= reviews.length - 1 ? "disabled" : ""}>Pli précédent</button>
-        <span>Pli ${review.trickNumber} · carte ${step}/${review.cards.length}</span>
-        <button class="ghost-button" data-action="replay-newer" ${index <= 0 ? "disabled" : ""}>Pli suivant</button>
-      </div>
-      <div class="review-card-row">
-        ${review.cards
-          .map((entry, cardIndex) => {
-            const visible = cardIndex < step;
-            return `
-              <div class="review-card-item ${entry.player === review.winner ? "winner" : ""} ${visible ? "" : "pending"}">
-                <span>${escapeHtml(playerName(game, entry.player))}</span>
-                ${visible ? renderMiniCard(entry.card) : `<div class="empty-slot"></div>`}
-                <small>${cardIndex + 1}</small>
-              </div>
-            `;
-          })
-          .join("")}
-      </div>
-      <div class="replay-toolbar replay-stepper">
-        <button class="ghost-button" data-action="replay-prev-card" ${step <= 1 ? "disabled" : ""}>Carte précédente</button>
-        <button class="ghost-button" data-action="replay-next-card" ${step >= review.cards.length ? "disabled" : ""}>Carte suivante</button>
-      </div>
-      <div class="hint-card best-hint">
-        <h3>${escapeHtml(step >= review.cards.length ? `${playerName(game, review.winner)} remporte le pli` : "Lecture provisoire")}</h3>
-        <p>${escapeHtml(stepExplanation)}</p>
-      </div>
-      ${review.userReview ? renderChoiceReviewItem(review) : ""}
+  const button = (action, key, disabled) => actionButton(action, t(`table.tricks.${key}`), { disabled });
+  return renderPanelSection(
+    t("table.tricks.replay"),
+    `<div class="replay-toolbar">
+      ${button("replay-older", "older", index >= reviews.length - 1)}
+      <span>${escapeHtml(t("table.tricks.position", { trick: review.trickNumber, step, total: review.cards.length }))}</span>
+      ${button("replay-newer", "newer", index <= 0)}
     </div>
-  `;
-  return renderDetailsPanel(
-    "Replay de pli",
-    `${reviews.length} pli(s) revu(s), ${formatPoints(review.trickPoints || 0)} point(s) sur celui-ci.`,
-    body,
-    true,
-    "previous-trick-panel"
+    <div class="card-strip replay-cards">${review.cards
+      .map(
+        (entry, cardIndex) => `
+          <div class="replay-card${entry.player === review.winner ? " winner" : ""}">
+            <span>${escapeHtml(playerName(game, entry.player))}</span>
+            ${cardIndex < step ? renderMiniCard(entry.card) : renderCardBack()}
+          </div>`
+      )
+      .join("")}</div>
+    <div class="replay-toolbar">
+      ${button("replay-prev-card", "previousCard", step <= 1)}
+      ${button("replay-next-card", "nextCard", step >= review.cards.length)}
+    </div>
+    ${renderParagraph(replayStepExplanation(game, review, step))}
+    ${review.userReview ? renderChoiceReviewItem(review) : ""}`
   );
 }
 
-function renderScoreTab(game, isGuided, target, contractName, bouts) {
-  const takerTeam = game.players.filter((player) => player.team === "taker").map((player) => player.name).join(", ") || "-";
-  const defenseTeam = game.players.filter((player) => player.team === "defense").map((player) => player.name).join(", ") || "-";
-  const final = game.finalScore;
-  const finalTakerPointText = final ? formatScoredPoints(final.takerPoints, final.scoredTakerPoints ?? final.takerPoints) : "";
-  const userScore = final ? playerFinalScore(game, 0) : 0;
-  const topTricks = [...(game.trickReviews || [])]
-    .sort((a, b) => (b.trickPoints || 0) - (a.trickPoints || 0))
-    .slice(0, 3);
-
-  return `
-    ${renderGameStatusPanel(game, isGuided, target, contractName, bouts)}
-    <section class="panel">
-      <div class="panel-header">
-        <div>
-          <h3>Lecture du score</h3>
-          <p>Objectif, équipes et plis qui ont pesé dans la donne.</p>
-        </div>
-      </div>
-      <div class="panel-body">
-        <div class="team-summary">
-          <span><strong>Preneur</strong>${escapeHtml(takerTeam)}</span>
-          <span><strong>Défense</strong>${escapeHtml(defenseTeam)}</span>
-        </div>
-        <div class="player-score-list">
-          ${game.players
-            .map(
-              (player, index) => `
-                <div class="player-score-row team-${escapeHtml(player.team)} ${index === game.taker ? "taker-row" : ""}">
-                  <strong>${escapeHtml(player.name)}</strong>
-                  <span>${escapeHtml(roleLabel(game, index))}</span>
-                  <span>${player.tricks} pli(s)</span>
-                  <span>${formatPoints(player.points)} pts</span>
-                </div>
-              `
-            )
-            .join("")}
-        </div>
-        ${
-          final
-            ? `<div class="hint-card best-hint score-breakdown">
-                <h3>${final.success ? "Contrat gagné" : "Contrat chuté"}</h3>
-                <p>Le preneur termine à ${escapeHtml(finalTakerPointText)} / ${formatPoints(final.target)}, soit ${escapeHtml(formatSignedPoints(final.delta))} point(s) par rapport à l'objectif. Votre marque: ${escapeHtml(formatSignedPoints(userScore))}.</p>
-              </div>`
-            : `<div class="hint-card score-breakdown">
-                <h3>Score provisoire</h3>
-                <p>Le preneur vise ${formatPoints(target)} point(s). Les bouts déjà gagnés peuvent encore faire baisser ou monter cet objectif.</p>
-              </div>`
-        }
-        <div class="final-section">
-          <h3>Plis les plus lourds</h3>
-          ${
-            topTricks.length === 0
-              ? `<p>Aucun pli terminé pour le moment.</p>`
-              : `<div class="log-list">${topTricks
-                  .map(
-                    (review) =>
-                      `<div class="log-entry"><strong>Pli ${review.trickNumber}: ${formatPoints(review.trickPoints || 0)} pts</strong><br>${escapeHtml(review.explanation || "")}</div>`
-                  )
-                  .join("")}</div>`
-          }
-        </div>
-      </div>
-    </section>
-  `;
-}
-
-function renderDiscardCoachPanel(game) {
-  const requiredDiscard = game.dogSize || 6;
-  const suggestion = suggestedDiscardCards(game);
-  const summary = suggestion.length
-    ? suggestion.map(cardShort).join(", ")
-    : "Aucune suggestion disponible pour le moment.";
-
-  return `
-    <section class="panel discard-coach-panel">
-      <div class="panel-header">
-        <div>
-          <h3>Coach d'écart</h3>
-          <p>${escapeHtml(requiredDiscard)} cartes à sortir avant de jouer.</p>
-        </div>
-        <span class="pill gold">${escapeHtml(game.selectedDiscard.length)} / ${escapeHtml(requiredDiscard)}</span>
-      </div>
-      <div class="panel-body">
-        <p class="panel-copy">Suggestion: ${escapeHtml(summary)}</p>
-        <div class="dog-cards discard-suggestion-cards" aria-label="Cartes conseillées pour l'écart">
-          ${suggestion.map((card) => renderMiniCard(card)).join("")}
-        </div>
-        <button class="primary-button" data-action="apply-discard-suggestion">Appliquer la suggestion</button>
-        <ul class="reason-list">
-          <li>Priorité aux petites cartes et aux couleurs courtes.</li>
-          <li>Les bouts et les rois restent protégés sauf absence d'autre choix.</li>
-          <li>Les cartes validées iront au pli du preneur pour le comptage final.</li>
-        </ul>
-      </div>
-    </section>
-  `;
-}
-
-function renderBiddingCoachPanel(game) {
-  const isUserTurn = game.bidding.currentPlayer === 0;
-  const advice = biddingAdvice(game, 0);
-  const recommendation = advice.recommended === PASS_BID ? "Passe" : CONTRACTS[advice.recommended].name;
-  const desired = advice.desired === PASS_BID ? "Passe" : CONTRACTS[advice.desired].name;
-  const highestBid = game.bidding.highestContractId
-    ? `${playerName(game, game.bidding.highestBidder)} tient ${CONTRACTS[game.bidding.highestContractId].name}`
-    : "Aucune enchère pour le moment";
-  const availableText = advice.options.length
-    ? advice.options.map((contractId) => CONTRACTS[contractId].name).join(", ")
-    : "Aucune montée disponible";
-
-  return `
-    <section class="panel bidding-coach-panel">
-      <div class="panel-header">
-        <div>
-          <h3>Avis d'enchère</h3>
-          <p>${escapeHtml(isUserTurn ? "Le coach évalue votre main avant l'annonce." : "Le coach prépare votre prochaine décision.")}</p>
-        </div>
-        <span class="pill gold">${escapeHtml(Math.round(advice.strength))}</span>
-      </div>
-      <div class="panel-body">
-        <div class="bidding-advice-card">
-          <span>Recommandation</span>
-          <strong>${escapeHtml(recommendation)}</strong>
-          <p>Lecture brute: ${escapeHtml(desired)}. ${escapeHtml(highestBid)}.</p>
-          ${
-            isUserTurn
-              ? `<button class="primary-button" data-action="place-bid" data-contract="${escapeHtml(advice.recommended)}">Choisir ${escapeHtml(recommendation)}</button>`
-              : ""
-          }
-        </div>
-        <div class="stat-grid bidding-advice-stats">
-          <div class="stat"><strong>${advice.stats.trumps}</strong><span>Atouts</span></div>
-          <div class="stat"><strong>${advice.stats.bouts}</strong><span>Bouts</span></div>
-          <div class="stat"><strong>${advice.stats.highTrumps}</strong><span>Gros atouts</span></div>
-          <div class="stat"><strong>${advice.stats.kings}</strong><span>Rois</span></div>
-        </div>
-        <p class="panel-copy">Enchères possibles: ${escapeHtml(availableText)}.</p>
-        <ul class="reason-list">
-          ${advice.reasons.map((reason) => `<li>${escapeHtml(reason)}</li>`).join("")}
-        </ul>
-      </div>
-    </section>
-  `;
-}
-
-function renderCoachTab(game, isGuided, hint) {
-  if (game.phase === "bidding") {
-    return `
-      ${renderBiddingCoachPanel(game)}
-      ${renderPreviousTrickPanel(game)}
-    `;
+function renderTrickHistory(game) {
+  const reviews = game.trickReviews || [];
+  if (reviews.length === 0) {
+    return "";
   }
+  return renderDetailsPanel(
+    "history",
+    t("table.tricks.history"),
+    `<ul class="log-list">${reviews
+      .map(
+        (review) => `<li class="log-entry"><strong>${escapeHtml(
+          t("table.tricks.historyLine", { trick: review.trickNumber, player: playerName(game, review.winner) })
+        )}</strong> ${escapeHtml(review.explanation || "")}</li>`
+      )
+      .join("")}</ul>`
+  );
+}
 
-  if (game.phase === "discard" && game.taker === 0) {
-    return `
-      ${renderDiscardCoachPanel(game)}
-      ${renderPreviousTrickPanel(game)}
-    `;
+function renderCardMemory(game) {
+  const memory = cardMemorySummary(game);
+  const facts = [
+    ["seen", memory.totalSeen],
+    ["trumps", `${memory.trumpCount}/21`],
+    ["highestTrump", memory.highestTrump ? cardShort(memory.highestTrump) : "-"],
+    ["bouts", `${memory.bouts.filter((bout) => bout.seen).length}/${BOUT_IDS.length}`],
+  ];
+  const bouts = memory.bouts.map((bout) =>
+    bout.seen
+      ? t("table.tricks.boutSeen", { card: cardName(bout.card), player: playerName(game, bout.player), trick: bout.trickNumber })
+      : t("table.tricks.boutUnseen", { card: cardName(bout.card) })
+  );
+  const suits = memory.bySuit.map((suit) =>
+    t("table.tricks.suitLine", {
+      suit: `${suit.symbol} ${suit.name}`,
+      seen: suit.seen,
+      total: suit.total,
+      heads: suit.heads.length ? suit.heads.map(cardShort).join(", ") : t("table.tricks.noHeads"),
+    })
+  );
+  const voids = memory.voids.map((entry) =>
+    t("table.tricks.voidLine", {
+      player: playerName(game, entry.player),
+      suits: entry.suits.map((suit) => suit.name).join(", "),
+    })
+  );
+  return renderDetailsPanel(
+    "memory",
+    t("table.tricks.memory"),
+    `<dl class="score-facts">${facts
+      .map(([key, value]) => `<div><dt>${escapeHtml(t(`table.tricks.${key}`))}</dt><dd>${escapeHtml(value)}</dd></div>`)
+      .join("")}</dl>
+    ${renderReasons(bouts)}
+    ${renderReasons(suits)}
+    <h4>${escapeHtml(t("table.tricks.voids"))}</h4>
+    ${voids.length ? renderReasons(voids) : renderParagraph(t("table.tricks.noVoid"))}`,
+    true
+  );
+}
+
+function renderHandfulList(game) {
+  const handfuls = game.handfuls || [];
+  if (handfuls.length === 0) {
+    return "";
   }
-
-  return `
-    ${
-      hint
-        ? renderAnalysisPanel(game.hint, game.hintSelectedId || hint.card.id, game.hintTitle || "Meilleur coup simulé", "game")
-        : renderCoachHelpPanel(game, isGuided)
-    }
-    ${renderPreviousTrickPanel(game)}
-  `;
+  return renderDetailsPanel(
+    "handfuls",
+    t("table.tricks.handfuls"),
+    handfuls
+      .map(
+        (handful) =>
+          `${renderParagraph(tSeat("table.tricks.handfulLine", handful.player, { player: playerName(game, handful.player), level: handful.level }))}
+          <p class="token-list">${handful.cards.map((id) => `<span class="token">${escapeHtml(cardShort(cardById(id)))}</span>`).join("")}</p>`
+      )
+      .join(""),
+    true
+  );
 }
 
-function renderHistoryTab(game) {
-  return `
-    ${renderCardMemoryPanel(game)}
-    ${renderTrickReviewPanel(game)}
-    ${renderPlayedCardsPanel(game)}
-    ${renderLogPanel(game)}
-    ${renderProgressPanel()}
-  `;
+function renderPlayedCards(game) {
+  const cards = (game.playedCards || []).slice(-PLAYED_CARDS_SHOWN).reverse();
+  const body = cards.length
+    ? `<p class="token-list">${cards
+        .map(
+          (entry) =>
+            `<span class="token" title="${escapeHtml(
+              t("table.tricks.playedBy", { player: playerName(game, entry.player), trick: entry.trickNumber })
+            )}">${escapeHtml(cardShort(entry.card))}</span>`
+        )
+        .join("")}</p>`
+    : renderParagraph(t("table.tricks.noCard"));
+  return renderDetailsPanel("played", t("table.tricks.played"), body);
 }
 
-function sidePanelShortLabel(panel) {
-  return {
-    actions: "Act.",
-    coach: "Coach",
-    score: "Score",
-    history: "Hist.",
-    settings: "Régl.",
-  }[panel.id] || panel.label;
+function renderTricksTab(game) {
+  const log = renderDetailsPanel(
+    "log",
+    t("table.tricks.log"),
+    `<ul class="log-list">${game.log
+      .slice(0, LOG_ENTRIES_SHOWN)
+      .map((entry) => `<li class="log-entry">${escapeHtml(entry)}</li>`)
+      .join("")}</ul>`
+  );
+  return `${renderReplay(game)}${renderTrickHistory(game)}${renderCardMemory(game)}${renderHandfulList(game)}${renderPlayedCards(game)}${log}`;
+}
+
+// ---- panel ----
+
+function activeGameTab() {
+  return GAME_TABS.includes(state.settings.sidePanel) ? state.settings.sidePanel : GAME_TABS[0];
+}
+
+function renderGameTab(game, tab) {
+  if (tab === "score") {
+    return renderScoreTab(game);
+  }
+  if (tab === "history") {
+    return renderTricksTab(game);
+  }
+  if (tab === "settings") {
+    return `<div class="side-settings-controls">${renderSettingsControls()}</div>`;
+  }
+  return renderCoachTab(game);
 }
 
 function renderSidePanelHeader(collapsed) {
+  const label = t(collapsed ? "table.panel.expand" : "table.panel.collapse");
   return `
     <div class="side-panel-header">
-      <span>${collapsed ? "Menu" : "Panneau"}</span>
-      <button class="icon-button side-panel-toggle" data-action="toggle-side-panel" aria-label="${collapsed ? "Ouvrir le panneau droit" : "Réduire le panneau droit"}" aria-expanded="${collapsed ? "false" : "true"}" title="${collapsed ? "Ouvrir le panneau droit" : "Réduire le panneau droit"}">
-        ${collapsed ? "<" : ">"}
-      </button>
+      <button type="button" class="icon-button side-panel-toggle" data-action="toggle-side-panel" aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}" aria-expanded="${collapsed ? "false" : "true"}">${collapsed ? "&lt;" : "&gt;"}</button>
     </div>
   `;
 }
 
-function renderSidePanelTabs(panels, activePanel, collapsed = false) {
+function renderGamePanel(game) {
+  const active = activeGameTab();
   return `
-    <div class="side-panel-tabs" role="tablist" aria-label="Menu de partie">
-      ${panels
-        .map(
-          (panel) => `
-            <button class="side-panel-tab ${activePanel === panel.id ? "active" : ""}" data-action="set-side-panel" data-panel="${escapeHtml(panel.id)}" role="tab" aria-label="${escapeHtml(panel.label)}" title="${escapeHtml(panel.label)}" aria-selected="${activePanel === panel.id ? "true" : "false"}">
-              ${escapeHtml(collapsed ? sidePanelShortLabel(panel) : panel.label)}
-            </button>
-          `
-        )
-        .join("")}
+    <div class="panel-tabs" role="tablist" aria-label="${escapeHtml(t("table.panel.label"))}">
+      ${GAME_TABS.map(
+        (tab) => `
+          <button type="button" role="tab" id="tab-${tab}" class="panel-tab${tab === active ? " active" : ""}" data-action="set-side-panel" data-panel="${tab}" aria-selected="${tab === active}" aria-controls="panel-content">${escapeHtml(t(`table.tab.${tab}`))}</button>`
+      ).join("")}
+    </div>
+    ${renderSidePanelHeader(state.settings.sidePanelCollapsed)}
+    <div class="panel-sheet" id="panel-content" role="tabpanel" aria-labelledby="tab-${active}" data-scroll-key="panel" tabindex="-1">
+      <button type="button" class="ghost-button sheet-close" data-action="close-sheet">${escapeHtml(t("table.panel.close"))}</button>
+      ${renderGameTab(game, active)}
     </div>
   `;
-}
-
-function activeSidePanel(panels, game = null) {
-  const available = new Set(panels.map((panel) => panel.id));
-  if (available.has(state.settings.sidePanel)) {
-    return state.settings.sidePanel;
-  }
-  return panels[0]?.id || "coach";
-}
-
-function renderQuickActionsPanel(game) {
-  const isUserBidding = game.phase === "bidding" && game.bidding.currentPlayer === 0;
-  const canAskHint =
-    coachAllowsHint() &&
-    game.phase === "playing" &&
-    game.currentPlayer === 0 &&
-    !game.trickComplete &&
-    !state.animating;
-
-  return `
-    <section class="panel quick-actions-panel">
-      <div class="panel-header">
-        <div>
-          <h2>Actions rapides</h2>
-          <p>Commandes utiles pendant la donne.</p>
-        </div>
-      </div>
-      <div class="panel-body">
-        <div class="quick-action-grid">
-          <button class="primary-button" data-action="restart">Redistribuer</button>
-          <button class="ghost-button" data-action="set-side-panel" data-panel="coach">${isUserBidding ? "Avis d'enchère" : "Voir le coach"}</button>
-          ${
-            canAskHint
-              ? `<button class="ghost-button" data-action="hint">Indice</button>`
-              : ""
-          }
-        </div>
-      </div>
-    </section>
-  `;
-}
-
-function renderGameSidebar(game, isGuided, hint, target, contractName, bouts, phasePanel = "") {
-  const actionsBody = `${phasePanel || ""}${renderQuickActionsPanel(game)}`;
-  const panels = [
-    { id: "actions", label: "Actions", body: actionsBody },
-    { id: "coach", label: "Coach", body: renderCoachTab(game, isGuided, hint) },
-    { id: "score", label: "Score", body: renderScoreTab(game, isGuided, target, contractName, bouts) },
-    { id: "history", label: "Historique", body: renderHistoryTab(game) },
-    {
-      id: "settings",
-      label: "Réglages",
-      body: `<div class="top-actions side-settings-controls">${renderSettingsControls()}</div>`,
-    },
-  ];
-  const activePanel = activeSidePanel(panels, game);
-  const activeBody = panels.find((panel) => panel.id === activePanel)?.body || panels[0]?.body || "";
-  const collapsed = state.settings.sidePanelCollapsed;
-
-  return `
-    <aside class="side-stack game-side-panel ${collapsed ? "collapsed" : ""}" aria-label="Panneau de partie">
-      ${renderSidePanelHeader(collapsed)}
-      ${renderSidePanelTabs(panels, activePanel, collapsed)}
-      ${
-        collapsed
-          ? ""
-          : `<section class="side-panel-content" role="tabpanel">
-              ${activeBody}
-            </section>`
-      }
-    </aside>
-  `;
-}
-
-function renderRulesPanel() {
-  const body = `
-    <ul class="reason-list">
-      <li>Fournissez la couleur demandée si vous le pouvez.</li>
-      <li>Sans la couleur, coupez avec un atout si vous en avez.</li>
-      <li>À l'atout, montez si vous pouvez battre le meilleur atout déjà joué.</li>
-      <li>L'Excuse reste au camp qui la joue et déclenche une compensation de 0,5 point.</li>
-    </ul>
-  `;
-  return renderDetailsPanel(
-    "Rappels rapides",
-    "La donne inclut contrat, chien, écart, preneur et défense.",
-    body,
-    true,
-    "rules-panel"
-  );
-}
-
-function renderCoachHelpPanel(game, isGuided) {
-  const mode = coachMode();
-  const canAskHint = coachAllowsHint() && game.phase === "playing" && game.currentPlayer === 0 && !game.trickComplete;
-  const latestReview = coachAllowsReview() ? (game.trickReviews || []).find((review) => review.userReview) : null;
-  const modeText = {
-    none: "Le coach est désactivé pour cette partie. Vous pouvez le réactiver dans la barre du haut.",
-    hint: "Le coach donne une aide avant de jouer, puis vous laisse analyser seul vos coups.",
-    review: "Le coach ne donne pas d'indice avant le coup, mais explique vos décisions après coup.",
-    full: "Le coach peut proposer un indice avant le coup et analyse automatiquement vos cartes après coup.",
-  }[mode];
-  const body = `
-    <div class="coach-help">
-      <div class="hint-card best-hint">
-        <h3>${isGuided ? "Coach actif" : "Aide contre ordinateur"}</h3>
-        <p>${escapeHtml(modeText)}</p>
-        ${
-          canAskHint
-            ? `<button class="ghost-button coach-hint-button" data-action="hint">Analyser ma main</button>`
-            : ""
-        }
-      </div>
-      ${
-        latestReview
-          ? `<div class="coach-latest">${renderChoiceReviewItem(latestReview)}</div>`
-          : `<ul class="reason-list">
-              <li>Le score 0-100 mesure la pertinence estimée dans la position.</li>
-              <li>Le pourcentage indique la chance de remporter le pli avec cette carte.</li>
-              <li>Les raisons expliquent fourniture, coupe, protection des bouts et points donnés.</li>
-            </ul>`
-      }
-    </div>
-  `;
-  return renderDetailsPanel(
-    isGuided ? "Coach de partie" : "Aide contre ordinateur",
-    canAskHint ? "Demandez une analyse avant de poser une carte." : "Vos coups seront expliqués après coup.",
-    body,
-    true,
-    "coach-help-panel"
-  );
-}
-
-function renderDetailsPanel(title, subtitle, body, open = false, className = "") {
-  return `
-    <details class="panel details-panel ${escapeHtml(className)}" ${open ? "open" : ""}>
-      <summary class="panel-summary">
-        <div>
-          <h3>${escapeHtml(title)}</h3>
-          <p>${escapeHtml(subtitle)}</p>
-        </div>
-      </summary>
-      <div class="panel-body">
-        ${body}
-      </div>
-    </details>
-  `;
-}
-
-function renderLogPanel(game) {
-  const body = `
-    <div class="log-list">
-      ${game.log.slice(0, 12).map((entry) => `<div class="log-entry">${escapeHtml(entry)}</div>`).join("")}
-    </div>
-  `;
-  return renderDetailsPanel("Journal", "Derniers coups et résultats de plis.", body, false, "log-panel");
-}
-
-function renderProgressPanel() {
-  const stats = sanitizeProgress(state.stats);
-  const averageCoachGap = stats.analyzedGameChoices > 0
-    ? stats.cumulativeCoachGap / stats.analyzedGameChoices
-    : 0;
-  const body = `
-    <div class="stat-grid">
-      <div class="stat"><strong>${stats.learningAttempts}</strong><span>Choix analysés</span></div>
-      <div class="stat"><strong>${stats.goodLearningChoices}</strong><span>Bons choix</span></div>
-      <div class="stat"><strong>${stats.gamesFinished}</strong><span>Parties finies</span></div>
-      <div class="stat"><strong>${stats.userWins}</strong><span>Victoires joueur</span></div>
-      <div class="stat"><strong>${escapeHtml(formatSignedPoints(stats.cumulativeUserScore))}</strong><span>Score cumulé joueur</span></div>
-      <div class="stat"><strong>${escapeHtml(formatSignedPoints(stats.cumulativeTakerScore))}</strong><span>Score preneur</span></div>
-      <div class="stat"><strong>${escapeHtml(formatSignedPoints(stats.cumulativeDefenseScore))}</strong><span>Score défense</span></div>
-      <div class="stat"><strong>${escapeHtml(formatPoints(averageCoachGap))}</strong><span>Écart coach moyen</span></div>
-    </div>
-  `;
-  return renderDetailsPanel("Progression", "Statistiques locales de votre entraînement.", body, false, "progress-panel");
-}
-
-function renderTrickReviewPanel(game) {
-  const reviews = (game.trickReviews || []).slice(0, game.phase === "ended" ? 8 : 3);
-  const body =
-    reviews.length === 0
-      ? `<div class="hint-card"><p>Aucun pli terminé pour le moment.</p></div>`
-      : `<div class="log-list">${reviews
-          .map((review) => {
-            if (review.userReview) {
-              return `
-                <div class="trick-review-block">
-                  <div class="log-entry"><strong>Pli ${review.trickNumber}: ${escapeHtml(playerName(game, review.winner))}</strong><br>${escapeHtml(review.explanation || "")}</div>
-                  ${renderChoiceReviewItem(review)}
-                </div>
-              `;
-            }
-            return `<div class="log-entry"><strong>Pli ${review.trickNumber}: ${escapeHtml(
-              playerName(game, review.winner)
-            )}</strong><br>${escapeHtml(review.explanation || "Vous n'avez pas joué dans ce pli.")}</div>`;
-          })
-          .join("")}</div>`;
-  return renderDetailsPanel(
-    "Analyse après coup",
-    "Derniers plis et écart avec le coach.",
-    body,
-    game.phase === "ended",
-    "review-panel"
-  );
-}
-
-function renderPlayedCardsPanel(game) {
-  const cards = (game.playedCards || []).slice(-24).reverse();
-  const body =
-    cards.length === 0
-      ? `<div class="hint-card"><p>Aucune carte jouée.</p></div>`
-      : `<div class="played-card-grid">${cards
-          .map(
-            (entry) =>
-              `<span class="played-card-token" title="${escapeHtml(
-                `${playerName(game, entry.player)} · pli ${entry.trickNumber}`
-              )}">${escapeHtml(cardShort(entry.card))}</span>`
-          )
-          .join("")}</div>`;
-  return renderDetailsPanel("Cartes tombées", "Les 24 dernières cartes vues.", body, false, "played-panel");
-}
-
-function renderCardMemoryPanel(game) {
-  const memory = cardMemorySummary(game);
-  const trumpText =
-    memory.trumps.length === 0
-      ? "Aucun atout vu."
-      : memory.trumps.map((card) => card.label).join(", ");
-  const body = `
-    <div class="card-memory">
-      <div class="memory-strip">
-        <div class="stat"><strong>${memory.totalSeen}</strong><span>Cartes vues</span></div>
-        <div class="stat"><strong>${memory.trumpCount}/21</strong><span>Atouts tombés</span></div>
-        <div class="stat"><strong>${memory.highestTrump ? cardShort(memory.highestTrump) : "-"}</strong><span>Plus fort atout vu</span></div>
-        <div class="stat"><strong>${memory.bouts.filter((bout) => bout.seen).length}/3</strong><span>Bouts vus</span></div>
-      </div>
-      <div class="memory-suits">
-        ${memory.bySuit
-          .map(
-            (suit) => `
-              <div class="memory-suit">
-                <strong>${escapeHtml(suit.symbol)} ${escapeHtml(suit.name)}</strong>
-                <span>${suit.seen}/${suit.total} vues · ${suit.remaining} restantes</span>
-                <small>${suit.heads.length ? `Têtes vues: ${suit.heads.map(cardShort).join(", ")}` : "Aucune tête vue"}</small>
-              </div>
-            `
-          )
-          .join("")}
-      </div>
-      <div class="hint-card">
-        <h4>Atouts</h4>
-        <p>${escapeHtml(trumpText)}</p>
-      </div>
-      <div class="bout-grid">
-        ${memory.bouts
-          .map(
-            (bout) => `
-              <div class="bout-memory ${bout.seen ? "seen" : ""}">
-                <strong>${escapeHtml(cardShort(bout.card))}</strong>
-                <span>${escapeHtml(bout.seen ? `${playerName(game, bout.player)} · pli ${bout.trickNumber}` : "Non vu")}</span>
-              </div>
-            `
-          )
-          .join("")}
-      </div>
-      ${
-        memory.voids.length === 0
-          ? `<div class="hint-card"><p>Aucune renonce certaine détectée pour le moment.</p></div>`
-          : `<div class="void-list">${memory.voids
-              .map(
-                (entry) =>
-                  `<span><strong>${escapeHtml(playerName(game, entry.player))}</strong>${escapeHtml(
-                    entry.suits.map((suit) => suit.name).join(", ")
-                  )}</span>`
-              )
-              .join("")}</div>`
-      }
-    </div>
-  `;
-  return renderDetailsPanel(
-    "Mémoire de partie",
-    "Atouts, bouts, couleurs tombées et renonces certaines.",
-    body,
-    true,
-    "memory-panel"
-  );
 }
 
 registerActions({
   "toggle-side-panel": () => toggleSidePanelCollapsed(),
-  "set-side-tab": (element) => setSideTab(element.dataset.tab),
-  "set-side-panel": (element) => setSidePanel(element.dataset.panel),
+  "set-side-panel": (element) => openSidePanel(element.dataset.panel),
+  "close-sheet": () => closeSheet(),
   "select-game-hint": (element) => selectGameHint(element.dataset.cardId),
   "replay-older": () => moveReplayReview(1),
   "replay-newer": () => moveReplayReview(-1),

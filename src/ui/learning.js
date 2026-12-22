@@ -16,182 +16,598 @@
 
 "use strict";
 
-function renderLearningMode() {
-  const scenario = SCENARIOS[state.learning.scenarioIndex];
-  const game = createScenarioGame(state.learning.scenarioIndex);
-  const selectedId = state.learning.selectedCardId;
-  const analyses = state.learning.analyses;
-  const selectedAnalysis = analyses.find((analysis) => analysis.card.id === selectedId) || analyses[0];
-  const bestId = analyses[0]?.card.id;
-  const legalCards = new Set(getLegalCards(game.players[0].hand, game.trick).map((card) => card.id));
-  const inspectedLearningCardId = state.learning.inspectedIllegalCard?.cardId || null;
+const LEARN_VIEWS = ["lessons", ...DRILL_TYPES];
+const LESSON_WORLDS = 200;
+const LESSON_SEED = 20261222;
+// Time left to the browser to paint before a simulation blocks it.
+const PAINT_DELAY = 30;
+const IDLE_DELAY = 200;
+const RANDOM_SEEDS = 4294967296;
 
+const learnUi = {
+  view: "lessons",
+  lessonPending: false,
+  revealed: false,
+  drills: Object.fromEntries(DRILL_TYPES.map((type) => [type, { question: null, next: null, selected: [], result: null, pending: null }])),
+};
+let drillRandom = null;
+
+function showTraining(view) {
+  if (LEARN_VIEWS.includes(view)) {
+    learnUi.view = view;
+  }
+}
+
+function openTraining(view) {
+  showTraining(view);
+  setMode("learn");
+}
+
+function focusPageElement(key) {
+  const root = typeof document === "undefined" ? null : document.querySelector("#app");
+  root?.querySelector?.(`[data-focus-key="${key}"]`)?.focus({ preventScroll: true });
+}
+
+function renderAndFocus(key) {
+  render();
+  focusPageElement(key);
+}
+
+// Runs a slow computation once the current screen is painted.
+function deferWork(work, delay = PAINT_DELAY) {
+  if (typeof window !== "undefined" && typeof window.setTimeout === "function") {
+    window.setTimeout(work, delay);
+  }
+}
+
+function makeDrill(type) {
+  drillRandom = drillRandom || createRandom(Math.floor(Math.random() * RANDOM_SEEDS));
+  const playerCount = state.settings.playerCount;
+  if (type === "playable") {
+    return generatePlayableDrill(drillRandom);
+  }
+  return type === "bidding"
+    ? generateBiddingDrill(drillRandom, playerCount)
+    : generateCountingDrill(drillRandom, playerCount);
+}
+
+// A question drawn for another table size is thrown away.
+function matchesTable(type, question) {
+  const playerCount = state.settings.playerCount;
+  if (!question || type === "playable") {
+    return Boolean(question);
+  }
+  return (type === "bidding" ? question.playerCount : question.trick.length) === playerCount;
+}
+
+function currentDrill(type) {
+  const session = learnUi.drills[type];
+  if (!matchesTable(type, session.question)) {
+    const prepared = matchesTable(type, session.next) ? session.next : makeDrill(type);
+    Object.assign(session, { question: prepared, next: null, selected: [], result: null, pending: null });
+    prepareDrill(type);
+  }
+  return session;
+}
+
+// The simulations are kept by biddingAdvice: asking now makes the answer immediate.
+function prepareDrill(type) {
+  deferWork(() => {
+    const session = learnUi.drills[type];
+    session.next = matchesTable(type, session.next) ? session.next : makeDrill(type);
+    if (type === "bidding") {
+      biddingAdvice(biddingDrillGame(session.question), 0);
+      biddingAdvice(biddingDrillGame(session.next), 0);
+    }
+  }, IDLE_DELAY);
+}
+
+function finishDrill(type, result, verdict) {
+  const session = learnUi.drills[type];
+  session.result = result;
+  session.pending = null;
+  recordDrillResult(type, verdict);
+  renderAndFocus("next");
+}
+
+function toggleDrillCard(cardId) {
+  const session = learnUi.drills.playable;
+  if (session.result) {
+    return;
+  }
+  session.selected = session.selected.includes(cardId)
+    ? session.selected.filter((id) => id !== cardId)
+    : [...session.selected, cardId];
+  renderAndFocus(`card-${cardId}`);
+}
+
+function validatePlayableDrill() {
+  const session = learnUi.drills.playable;
+  if (session.result || session.selected.length === 0) {
+    return;
+  }
+  const result = gradePlayableDrill(session.question, session.selected);
+  finishDrill("playable", result, result.correct ? "right" : "wrong");
+}
+
+function resolveBiddingDrill() {
+  const session = learnUi.drills.bidding;
+  if (!session.pending) {
+    return;
+  }
+  const advice = biddingAdvice(biddingDrillGame(session.question), 0);
+  const result = { ...gradeBiddingDrill(session.question, session.pending, advice), advice };
+  finishDrill("bidding", result, result.verdict);
+}
+
+function answerBiddingDrill(bid) {
+  const session = learnUi.drills.bidding;
+  if (session.result || session.pending) {
+    return;
+  }
+  session.pending = bid;
+  render();
+  deferWork(resolveBiddingDrill);
+}
+
+function answerCountingDrill(value) {
+  const session = learnUi.drills.counting;
+  if (session.result) {
+    return;
+  }
+  const result = gradeCountingDrill(session.question, value);
+  finishDrill("counting", result, result.correct ? "right" : "wrong");
+}
+
+function nextDrill() {
+  const type = learnUi.view;
+  if (!DRILL_TYPES.includes(type)) {
+    return;
+  }
+  learnUi.drills[type].question = null;
+  currentDrill(type);
+  renderAndFocus("answer");
+}
+
+/* Exercises */
+
+function renderPageCard(card, options = {}) {
+  return renderCardButton(card, options).replace("<button", `<button data-focus-key="card-${escapeHtml(card.id)}"`);
+}
+
+function renderPageTrick(entries, playerCount) {
+  const names = playerNamesForCount(playerCount);
   return `
-    <div class="workspace learn ${state.settings.sidePanelCollapsed ? "side-panel-collapsed" : ""}">
-      <aside class="panel scenario-panel">
-        <div class="panel-header">
-          <div>
-            <h2>Scénarios</h2>
-            <p>Chaque situation isole une décision typique.</p>
-          </div>
-        </div>
-        <div class="panel-body">
-          <div class="scenario-list">
-            ${SCENARIOS.map(
-              (item, index) => `
-                <button class="scenario-button ${index === state.learning.scenarioIndex ? "active" : ""}" data-action="switch-scenario" data-index="${index}">
-                  <strong>${escapeHtml(item.title)}</strong>
-                  <span>${escapeHtml(item.focus)} · ${escapeHtml(item.difficulty)}</span>
-                </button>
-              `
-            ).join("")}
-          </div>
-        </div>
-      </aside>
+    <ol class="pg-trick">
+      ${entries
+        .map(
+          (entry) => `
+            <li>
+              ${entry.player === undefined ? "" : `<span class="pg-seat">${escapeHtml(names[entry.player])}</span>`}
+              ${renderMiniCard(entry.card)}
+              <span class="pg-card-name">${escapeHtml(cardName(entry.card))}</span>
+            </li>
+          `
+        )
+        .join("")}
+    </ol>
+  `;
+}
 
-      <main class="table-zone learning-table">
-        <section class="panel learning-brief">
-          <div class="panel-header">
-            <div>
-              <h2>${escapeHtml(scenario.title)}</h2>
-              <p>${escapeHtml(scenario.lesson)}</p>
-              <div class="scenario-meta">
-                <span class="pill gold">${escapeHtml(scenario.focus)}</span>
-                <span class="pill">${escapeHtml(scenario.difficulty)}</span>
-              </div>
-            </div>
-            <button class="primary-button" data-action="reveal-best">Voir le meilleur choix</button>
-          </div>
-        </section>
-        <section class="hand-panel panel action-panel">
-          <div class="panel-body">
-            <div class="hand-header">
-              <div>
-                <h2>Vos options</h2>
-                <p>Cliquez une carte pour comparer sa pertinence avec les simulations.</p>
-              </div>
-            </div>
-            ${renderIllegalInspection({ inspectedIllegalCard: state.learning.inspectedIllegalCard })}
-            <div class="hand">
-              ${game.players[0].hand
-                .map((card) =>
-                  renderCardButton(card, {
-                    selected: selectedId === card.id,
-                    legal: legalCards.has(card.id),
-                    disabled: false,
-                    best: state.learning.analyses.length > 0 && bestId === card.id,
-                    inspected: inspectedLearningCardId === card.id,
-                    action: "select-learning-card",
-                    title: legalCards.has(card.id) ? cardName(card) : illegalReason(card, game.players[0].hand, game.trick),
-                  })
-                )
-                .join("")}
-            </div>
-          </div>
-        </section>
-        ${
-          analyses.length > 0
-            ? `<div class="learning-result-panel">${renderAnalysisPanel(
-                analyses,
-                selectedAnalysis?.card.id,
-                "Simulation du choix",
-                "learn"
-              )}</div>`
-            : ""
-        }
-        ${renderFelt(game, scenario.goal)}
-      </main>
-
-      <aside class="side-stack learning-side-panel ${state.settings.sidePanelCollapsed ? "collapsed" : ""}" aria-label="Panneau d'apprentissage">
-        ${renderSidePanelHeader(state.settings.sidePanelCollapsed)}
-        ${
-          state.settings.sidePanelCollapsed
-            ? ""
-            : `<section class="side-panel-content">
-                ${
-                  analyses.length > 0
-                    ? ""
-                    : renderLearningPromptPanel(scenario)
-                }
-                <section class="panel">
-                  <div class="panel-header">
-                    <div>
-                      <h3>Objectif tactique</h3>
-                      <p>${escapeHtml(scenario.goal)}</p>
-                    </div>
-                  </div>
-                  <div class="panel-body">
-                    <ul class="reason-list">
-                      <li>Le score combine légalité, probabilité de prendre le pli et valeur des points sauvés.</li>
-                      <li>Les simulations rejouent la fin du pli avec des adversaires légèrement variables.</li>
-                      <li>Le but n'est pas de mémoriser une carte, mais d'apprendre le raisonnement.</li>
-                    </ul>
-                  </div>
-                </section>
-              </section>`
-        }
-      </aside>
+function renderDrillHeader(type, title) {
+  const record = state.stats.drills[type];
+  const score = record.attempts
+    ? t("pages.drill.score", {
+        streak: record.streak,
+        best: record.best,
+        rate: successRate(record.successes, record.attempts),
+      })
+    : t("pages.drill.scoreFresh");
+  return `
+    <div class="pg-drill-head">
+      <h3>${escapeHtml(title)}</h3>
+      <p class="pg-score">${escapeHtml(score)}</p>
     </div>
   `;
 }
 
-function renderLearningPromptPanel(scenario) {
+function renderDrillVerdict(verdict) {
+  const tone = { right: "success", wrong: "danger", defensible: "warning" }[verdict];
   return `
-    <section class="panel">
-      <div class="panel-header">
-        <div>
-          <h3>À vous d'abord</h3>
-          <p>Choisissez une carte ou révélez le meilleur choix pour lancer l'analyse.</p>
-        </div>
+    <div class="pg-verdict pg-${tone}" role="status">
+      <strong>${escapeHtml(t(`pages.drill.${verdict}`))}</strong>
+      <button type="button" class="primary-button" data-action="drill-next" data-focus-key="next">${escapeHtml(t("pages.drill.next"))}</button>
+    </div>
+  `;
+}
+
+function renderPlayableDrill() {
+  const { question, selected, result } = currentDrill("playable");
+  return `
+    <section class="pg-card pg-drill">
+      ${renderDrillHeader("playable", t("pages.drill.playable.title"))}
+      <h4>${escapeHtml(t("pages.drill.trick"))}</h4>
+      ${renderPageTrick(question.trick, DRILL_SEAT_COUNT)}
+      <h4>${escapeHtml(t("pages.drill.hand"))}</h4>
+      ${result ? "" : `<p>${escapeHtml(t("pages.drill.playable.help"))}</p>`}
+      <div class="hand pg-hand">
+        ${question.hand
+          .map((card) =>
+            renderPageCard(card, {
+              selected: selected.includes(card.id),
+              disabled: Boolean(result),
+              action: "drill-card",
+              pressed: selected.includes(card.id),
+            })
+          )
+          .join("")}
       </div>
-      <div class="panel-body">
-        <div class="hint-card">
-          <h4>${escapeHtml(scenario.focus)}</h4>
-          <p>${escapeHtml(scenario.goal)}</p>
-        </div>
-        <ul class="reason-list">
-          <li>Les cartes grisées sont interdites par la règle de fourniture ou de surcoupe.</li>
-          <li>Après votre choix, le coach compare les cartes légalement jouables.</li>
-          <li>Les scénarios gardent les mains adverses fixes pour expliquer une position précise.</li>
-        </ul>
-      </div>
+      ${
+        result
+          ? `${renderDrillVerdict(result.correct ? "right" : "wrong")}
+            <h4>${escapeHtml(t("pages.drill.playable.summary"))}</h4>
+            <ul class="pg-corrections">
+              ${result.cards
+                .map((entry) => {
+                  const note = entry.ok ? "" : t(entry.legal ? "pages.drill.playable.missed" : "pages.drill.playable.extra");
+                  return `
+                    <li class="${entry.ok ? "pg-ok" : "pg-miss"}">
+                      <strong>${escapeHtml(cardName(entry.card))}</strong>
+                      <span class="pg-tag ${entry.legal ? "pg-success" : "pg-danger"}">${escapeHtml(t(`pages.drill.playable.${entry.legal ? "legal" : "illegal"}`))}</span>
+                      ${note ? `<em>${escapeHtml(note)}</em>` : ""}
+                      <span>${escapeHtml(entry.reason)}</span>
+                    </li>
+                  `;
+                })
+                .join("")}
+            </ul>`
+          : `<button type="button" class="primary-button" data-action="drill-validate" data-focus-key="answer" ${selected.length ? "" : "disabled"}>${escapeHtml(t("pages.drill.playable.validate", { count: selected.length }))}</button>`
+      }
     </section>
   `;
 }
 
-function coachAdvice(selected, best) {
-  const gap = best.score - selected.score;
-  const selectedTeamWinRate = selected.teamWinRate ?? selected.winRate;
-  const bestTeamSwing = best.averageTeamSwing ?? best.averageSwing;
-  const selectedTeamSwing = selected.averageTeamSwing ?? selected.averageSwing;
-  if (gap <= 6) {
-    if (selected.card.bout) {
-      return "Votre choix engage un bout, mais la simulation estime que la situation le justifie. Gardez ce réflexe: un bout se joue surtout quand il est protégé ou quand le pli vaut vraiment le risque.";
-    }
-    if (selectedTeamWinRate >= 0.65 && selected.winRate < 0.45) {
-      return "Votre carte ne prend pas forcément elle-même, mais elle aide votre camp à garder le pli. C'est souvent le bon réflexe en défense quand un allié tient déjà.";
-    }
-    if (selected.winRate >= 0.65) {
-      return "Votre carte prend souvent le pli. Le bon point est que vous gardez l'initiative sans donner trop de points.";
-    }
-    return "Votre choix est proche du meilleur coup. Il respecte la contrainte du pli et ne crée pas de grosse perte immédiate.";
-  }
-
-  if (selected.card.points >= 3.5 && selectedTeamWinRate < 0.45) {
-    return `Le risque principal est de donner une tête sans contrôle du pli. ${cardName(best.card)} était préféré car il protégeait mieux les points ou reprenait plus souvent la main.`;
-  }
-
-  if (selected.card.bout && selectedTeamWinRate < 0.65) {
-    return `Le risque principal est d'exposer un bout. ${cardName(best.card)} permettait de garder cette ressource pour un pli plus sûr.`;
-  }
-
-  if (bestTeamSwing > selectedTeamSwing + 2) {
-    return `${cardName(best.card)} simulait un meilleur gain de points sur le pli. Votre carte est jouable, mais elle laisse plus souvent l'adversaire ramasser la valeur déjà posée.`;
-  }
-
-  return `${cardName(best.card)} était mieux noté surtout pour le contrôle du pli. Essayez de penser à deux choses: qui prend la main maintenant, et quelle ressource vous gardez pour le pli suivant.`;
+function drillBidLabel(bid) {
+  return bid === PASS_BID ? t("pages.drill.bidding.pass") : CONTRACTS[bid].name;
 }
 
+// Only what the hand holds.
+function handSummary(stats) {
+  const parts = ["trumps", "bouts", "kings"]
+    .filter((key) => stats[key] > 0)
+    .map((key) => t(`pages.drill.bidding.count.${key}`, { count: stats[key] }));
+  return parts.length ? t("pages.drill.bidding.stats", { parts: parts.join(", ") }) : "";
+}
+
+function bidDifferenceText(difference) {
+  return t(`pages.drill.bidding.differ.${difference.reason}`, {
+    ...difference,
+    best: drillBidLabel(difference.best),
+    recommended: drillBidLabel(difference.recommended),
+  });
+}
+
+function renderBiddingCorrection(result) {
+  const cell = (value) => escapeHtml(value);
+  return `
+    <p>${cell(t("pages.drill.bidding.advice", { contract: drillBidLabel(result.recommended) }))}
+      ${cell(handSummary(result.advice.stats))}</p>
+    ${result.difference ? `<p class="pg-difference">${cell(bidDifferenceText(result.difference))}</p>` : ""}
+    ${result.nearGap === null ? "" : `<p class="pg-near">${cell(t("pages.drill.bidding.near", { gap: result.nearGap }))}</p>`}
+    <div class="pg-table-scroll">
+      <table class="pg-table">
+        <thead>
+          <tr>
+            <th scope="col">${cell(t("pages.drill.bidding.choice"))}</th>
+            <th scope="col">${cell(t("pages.drill.bidding.success"))}</th>
+            <th scope="col">${cell(t("pages.drill.bidding.value"))}</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${result.choices
+            .map((item) => {
+              const marks = [
+                item.id === result.choice ? t("pages.drill.bidding.yours") : "",
+                item.id === result.recommended ? t("pages.drill.bidding.coach") : "",
+                item.id === result.best ? t("pages.drill.bidding.best") : "",
+              ].filter(Boolean);
+              return `
+                <tr class="${item.id === result.choice ? "pg-chosen" : ""}">
+                  <th scope="row">${cell(drillBidLabel(item.id))}${marks.length ? ` <small>${cell(marks.join(", "))}</small>` : ""}</th>
+                  <td>${item.success === null ? "-" : `${cell(Math.floor(item.success * 100))} %`}</td>
+                  <td>${cell(Math.round(item.value))}</td>
+                </tr>
+              `;
+            })
+            .join("")}
+        </tbody>
+      </table>
+    </div>
+    <p class="pg-hint">${cell(t("pages.drill.bidding.explain"))}</p>
+    <h4>${cell(t("pages.drill.bidding.reasons"))}</h4>
+    <ul class="pg-list">${result.advice.reasons.map((reason) => `<li>${cell(reason)}</li>`).join("")}</ul>
+  `;
+}
+
+function renderBiddingDrill() {
+  const { question, result, pending } = currentDrill("bidding");
+  const names = playerNamesForCount(question.playerCount);
+  const context = question.previousBid
+    ? t("pages.drill.bidding.previous", {
+        player: names[question.bidder],
+        contract: CONTRACTS[question.previousBid].name,
+      })
+    : t("pages.drill.bidding.opening");
+  const bids = [PASS_BID, ...nextContractOptions(question.previousBid)];
+  return `
+    <section class="pg-card pg-drill">
+      ${renderDrillHeader("bidding", t("pages.drill.bidding.title"))}
+      <p>${escapeHtml(t("pages.drill.bidding.table", { count: question.playerCount }))} ${escapeHtml(context)}</p>
+      <div class="hand pg-hand pg-hand-dense">
+        ${question.hand.map((card) => renderPageCard(card)).join("")}
+      </div>
+      <div class="pg-answers">
+        ${bids
+          .map(
+            (bid, position) => `
+              <button type="button" class="ghost-button ${bid === (pending || result?.choice) ? "active" : ""}" data-action="drill-bid" data-bid="${escapeHtml(bid)}" data-focus-key="${position === 0 ? "answer" : `bid-${escapeHtml(bid)}`}" ${result || pending ? "disabled" : ""}>${escapeHtml(drillBidLabel(bid))}</button>
+            `
+          )
+          .join("")}
+      </div>
+      ${pending ? `<p role="status">${escapeHtml(t("pages.drill.bidding.pending"))}</p>` : ""}
+      ${result ? `${renderDrillVerdict(result.verdict)}${renderBiddingCorrection(result)}` : ""}
+    </section>
+  `;
+}
+
+function renderCountingDrill() {
+  const { question, result } = currentDrill("counting");
+  return `
+    <section class="pg-card pg-drill">
+      ${renderDrillHeader("counting", t("pages.drill.counting.title"))}
+      ${renderPageTrick(question.trick.map((card) => ({ card })), DRILL_SEAT_COUNT)}
+      <div class="pg-answers">
+        ${question.options
+          .map((value, position) => {
+            const mark = !result
+              ? ""
+              : value === question.answer
+                ? "pg-success"
+                : value === result.value
+                  ? "pg-danger"
+                  : "";
+            return `
+              <button type="button" class="ghost-button ${mark}" data-action="drill-count" data-value="${escapeHtml(value)}" data-focus-key="${position === 0 ? "answer" : `count-${position}`}" ${result ? "disabled" : ""}>${escapeHtml(t("pages.drill.counting.option", { points: formatPoints(value) }))}</button>
+            `;
+          })
+          .join("")}
+      </div>
+      ${
+        result
+          ? `${renderDrillVerdict(result.correct ? "right" : "wrong")}
+            <h4>${escapeHtml(t("pages.drill.counting.summary"))}</h4>
+            <ul class="pg-list">
+              ${question.trick
+                .map(
+                  (card) =>
+                    `<li>${escapeHtml(t("pages.drill.counting.card", { card: cardName(card), points: formatPoints(card.points) }))}</li>`
+                )
+                .join("")}
+            </ul>
+            <p><strong>${escapeHtml(t("pages.drill.counting.total", { points: formatPoints(question.answer) }))}</strong></p>`
+          : ""
+      }
+    </section>
+  `;
+}
+
+/* Lessons */
+
+function lessonAnalyses(game) {
+  return bestAnalysis(game, 0, LESSON_WORLDS, { seed: LESSON_SEED, worlds: LESSON_WORLDS });
+}
+
+function resetLesson() {
+  state.learning.selectedCardId = null;
+  state.learning.inspectedIllegalCard = null;
+  state.learning.analyses = [];
+  learnUi.lessonPending = false;
+  learnUi.revealed = false;
+}
+
+function openScenario(index) {
+  if (!SCENARIOS[index]) {
+    return;
+  }
+  resetLesson();
+  switchScenario(index);
+}
+
+// Shows the choice at once, then compares the cards. Without a card, the best one is revealed.
+function analyzeLesson(cardId) {
+  const index = state.learning.scenarioIndex;
+  learnUi.lessonPending = true;
+  state.learning.selectedCardId = cardId;
+  state.learning.inspectedIllegalCard = null;
+  state.learning.analyses = [];
+  render();
+  deferWork(() => completeLesson(index, cardId));
+}
+
+function completeLesson(index, cardId) {
+  if (!learnUi.lessonPending || state.learning.scenarioIndex !== index) {
+    return;
+  }
+  learnUi.lessonPending = false;
+  const analyses = lessonAnalyses(createLessonGame(index));
+  state.learning.analyses = analyses;
+  if (cardId) {
+    state.learning.selectedCardId = cardId;
+    recordLearningAttempt(analyses, cardId);
+  } else {
+    learnUi.revealed = true;
+    state.learning.selectedCardId = analyses[0]?.card.id || null;
+    state.stats.completedLessons += 1;
+    saveProgress();
+  }
+  renderAndFocus(`card-${state.learning.selectedCardId}`);
+}
+
+function selectLessonCard(cardId) {
+  const game = createLessonGame(state.learning.scenarioIndex);
+  const hand = game.players[0].hand;
+  const card = hand.find((item) => item.id === cardId);
+  if (!card || learnUi.lessonPending) {
+    return;
+  }
+  if (!legalCardsFor(game, 0).some((item) => item.id === cardId)) {
+    resetLesson();
+    state.learning.inspectedIllegalCard = {
+      cardId,
+      title: t("game.play.blockedTitle", { card: cardName(card) }),
+      reason: illegalReason(card, hand, game.trick),
+    };
+    renderAndFocus(`card-${cardId}`);
+    return;
+  }
+  learnUi.revealed = false;
+  analyzeLesson(cardId);
+}
+
+function inspectLessonCard(cardId) {
+  state.learning.selectedCardId = cardId;
+  renderAndFocus(`card-${cardId}`);
+}
+
+function lessonVerdict(scenario, analyses, selectedId) {
+  const advised = scenario.answers.map((id) => cardName(cardById(id))).join(t("pages.lesson.or"));
+  if (learnUi.revealed) {
+    return { tone: "success", text: t("pages.lesson.shown", { cards: advised }) };
+  }
+  const selected = analyses.find((analysis) => analysis.card.id === selectedId);
+  const card = cardName(selected.card);
+  if (scenario.answers.includes(selectedId)) {
+    return { tone: "success", text: t("pages.lesson.good", { card }) };
+  }
+  const gap = analyses[0].score - selected.score;
+  const quality = selected.equivalent ? "tied" : gap <= CLOSE_GAP ? "close" : gap <= PLAYABLE_GAP ? "weaker" : "costly";
+  return {
+    tone: quality === "costly" ? "danger" : "warning",
+    text: `${t(`pages.lesson.${quality}`, { card })} ${t("pages.lesson.other", { cards: advised })}`,
+  };
+}
+
+function renderLessonResult(scenario) {
+  if (learnUi.lessonPending) {
+    return `<p role="status">${escapeHtml(t("pages.lesson.pending"))}</p>`;
+  }
+  const { analyses, selectedCardId } = state.learning;
+  if (!analyses.some((analysis) => analysis.card.id === selectedCardId)) {
+    return "";
+  }
+  const verdict = lessonVerdict(scenario, analyses, selectedCardId);
+  const next = state.learning.scenarioIndex + 1;
+  return `
+    <div class="pg-verdict pg-${verdict.tone}" role="status">
+      <div>
+        <strong>${escapeHtml(verdict.text)}</strong>
+        <p>${escapeHtml(scenario.why)}</p>
+      </div>
+      ${
+        next < SCENARIOS.length
+          ? `<button type="button" class="primary-button" data-action="switch-scenario" data-index="${next}">${escapeHtml(t("pages.lesson.next"))}</button>`
+          : ""
+      }
+    </div>
+    ${renderAnalysisPanel(analyses, selectedCardId, t("pages.analysis.lesson"), "learn")}
+  `;
+}
+
+function renderLessons() {
+  const index = state.learning.scenarioIndex;
+  const scenario = SCENARIOS[index];
+  const game = createLessonGame(index);
+  const hand = game.players[0].hand;
+  const legal = new Set(legalCardsFor(game, 0).map((card) => card.id));
+  const inspected = state.learning.inspectedIllegalCard;
+  const contract =
+    game.taker === 0
+      ? t("pages.lesson.contractYou", { contract: game.contract.name })
+      : t("pages.lesson.contract", { contract: game.contract.name, taker: playerName(game, game.taker) });
+  const position = scenario.history
+    ? ` ${t("pages.lesson.left", { trick: game.trickNumber, total: game.totalTricks, count: hand.length })}`
+    : "";
+
+  return `
+    <div class="pg-lessons">
+      <nav class="pg-scenarios" aria-label="${escapeHtml(t("pages.lesson.list"))}">
+        ${SCENARIOS.map(
+          (item, itemIndex) => `
+            <button type="button" class="pg-row ${itemIndex === index ? "active" : ""}" data-action="switch-scenario" data-index="${itemIndex}" data-focus-key="scenario-${itemIndex}" ${itemIndex === index ? 'aria-current="true"' : ""}>
+              <strong>${escapeHtml(item.title)}</strong>
+              <span>${escapeHtml(t(`content.camp.${item.camp}`))} · ${escapeHtml(item.difficulty)}</span>
+            </button>
+          `
+        ).join("")}
+      </nav>
+      <section class="pg-card pg-drill">
+        <div class="pg-drill-head">
+          <h3>${escapeHtml(scenario.title)}</h3>
+          <p>
+            <span class="pg-tag">${escapeHtml(t(`content.camp.${scenario.camp}`))}</span>
+            <span class="pg-tag">${escapeHtml(scenario.focus)}</span>
+          </p>
+        </div>
+        <p>${escapeHtml(scenario.lesson)}</p>
+        <p class="pg-hint">${escapeHtml(contract + position)}</p>
+        <h4>${escapeHtml(t("pages.drill.trick"))}</h4>
+        ${game.trick.length ? renderPageTrick(game.trick, game.players.length) : `<p class="pg-hint">${escapeHtml(scenario.goal)}</p>`}
+        <h4>${escapeHtml(t("pages.drill.hand"))}</h4>
+        <p><strong>${escapeHtml(t("pages.lesson.goal"))}:</strong> ${escapeHtml(scenario.goal)} ${escapeHtml(t("pages.lesson.pick"))}</p>
+        <div class="hand pg-hand">
+          ${hand
+            .map((card) =>
+              renderPageCard(card, {
+                selected: state.learning.selectedCardId === card.id,
+                legal: legal.has(card.id),
+                best: state.learning.analyses[0]?.card.id === card.id,
+                inspected: inspected?.cardId === card.id,
+                action: "lesson-card",
+                title: legal.has(card.id) ? cardName(card) : illegalReason(card, hand, game.trick),
+              })
+            )
+            .join("")}
+        </div>
+        ${inspected ? `<div class="pg-verdict pg-danger" role="status"><div><strong>${escapeHtml(inspected.title)}</strong><p>${escapeHtml(inspected.reason)}</p></div></div>` : ""}
+        <div class="pg-buttons">
+          <button type="button" class="ghost-button" data-action="lesson-reveal">${escapeHtml(t("pages.lesson.reveal"))}</button>
+          ${state.learning.selectedCardId ? `<button type="button" class="ghost-button" data-action="switch-scenario" data-index="${index}">${escapeHtml(t("pages.lesson.retry"))}</button>` : ""}
+        </div>
+        ${renderLessonResult(scenario)}
+      </section>
+    </div>
+  `;
+}
+
+function renderLearningMode() {
+  const views = { lessons: renderLessons, playable: renderPlayableDrill, bidding: renderBiddingDrill, counting: renderCountingDrill };
+  return `
+    <div class="pg-page pg-learn">
+      <h2>${escapeHtml(t("pages.learn.title"))}</h2>
+      <nav class="pg-tabs" aria-label="${escapeHtml(t("pages.learn.tabs.label"))}">
+        ${LEARN_VIEWS.map(
+          (view) => `
+            <button type="button" class="pg-tab ${learnUi.view === view ? "active" : ""}" data-action="learn-view" data-view="${view}" data-focus-key="view-${view}" ${learnUi.view === view ? 'aria-current="page"' : ""}>${escapeHtml(t(`pages.learn.tabs.${view}`))}</button>
+          `
+        ).join("")}
+      </nav>
+      ${views[learnUi.view]()}
+    </div>
+  `;
+}
+
+// Also shown in the side panel of a game, with a hint in place of a lesson.
 function renderAnalysisPanel(analyses, selectedId, title, context) {
   if (!analyses || analyses.length === 0) {
     return "";
@@ -200,13 +616,18 @@ function renderAnalysisPanel(analyses, selectedId, title, context) {
   const selected = analyses.find((analysis) => analysis.card.id === selectedId) || analyses[0];
   const best = analyses[0];
   const selectedIsBest = selected.card.id === best.card.id;
-  const comparisonText = selectedIsBest
-    ? "C'est le meilleur choix simulé dans cette position."
-    : `${cardName(best.card)} est mieux évaluée (${best.score} contre ${selected.score}).`;
-  const candidateAction = context === "game" ? "select-game-hint" : "inspect-learning-card";
-  const advice = coachAdvice(selected, best);
-  const selectedTeamWinRate = selected.teamWinRate ?? selected.winRate;
-  const selectedTeamSwing = selected.averageTeamSwing ?? selected.averageSwing;
+  const comparison = selectedIsBest
+    ? t("pages.analysis.isBest")
+    : selected.equivalent
+      ? t("pages.analysis.equivalent", { card: cardName(best.card) })
+      : t("pages.analysis.better", { card: cardName(best.card), best: best.score, score: selected.score });
+  const rates = (analysis) =>
+    t("pages.analysis.rates", {
+      camp: Math.round((analysis.teamWinRate ?? analysis.winRate) * 100),
+      card: Math.round(analysis.winRate * 100),
+      points: formatPoints(analysis.averageTeamSwing ?? analysis.averageSwing),
+    });
+  const candidateAction = context === "game" ? "select-game-hint" : "lesson-inspect";
 
   return `
     <section class="panel">
@@ -219,53 +640,52 @@ function renderAnalysisPanel(analyses, selectedId, title, context) {
       <div class="panel-body">
         <div class="analysis-summary">
           <div class="analysis-card primary-analysis">
-            <span>${context === "learn" ? "Votre choix" : "Carte inspectée"}</span>
+            <span>${escapeHtml(t(context === "learn" ? "pages.analysis.yours" : "pages.analysis.inspected"))}</span>
             <strong>${escapeHtml(cardName(selected.card))}</strong>
-            <p>${escapeHtml(selected.headline)}</p>
           </div>
           <div class="analysis-card ${selectedIsBest ? "success-analysis" : ""}">
-            <span>${selectedIsBest ? "Verdict" : "Meilleur choix"}</span>
-            <strong>${escapeHtml(selectedIsBest ? "Optimal" : cardName(best.card))}</strong>
-            <p>${escapeHtml(comparisonText)}</p>
+            <span>${escapeHtml(t(selectedIsBest ? "pages.analysis.verdict" : "pages.analysis.best"))}</span>
+            <strong>${escapeHtml(selectedIsBest ? t("pages.analysis.optimal") : cardName(best.card))}</strong>
+            <p>${escapeHtml(comparison)}</p>
           </div>
         </div>
 
         <div class="hint-card best-hint analysis-verdict">
           <div class="verdict-line">
-            <strong>Pertinence ${selected.score}/100</strong>
-            <span>${formatPoints(selectedTeamSwing)} pts camp · ${Math.round(selectedTeamWinRate * 100)}% camp · ${Math.round(selected.winRate * 100)}% carte</span>
+            <strong>${escapeHtml(t("pages.analysis.score", { score: selected.score }))}</strong>
+            <span>${escapeHtml(rates(selected))}</span>
           </div>
-          <div class="meter" aria-label="Pertinence ${selected.score}">
-            <span style="--value: ${selected.score}%"></span>
+          <div class="meter" aria-label="${escapeHtml(t("pages.analysis.meter", { score: selected.score }))}">
+            <span style="--value: ${escapeHtml(selected.score)}%"></span>
           </div>
+          ${
+            Number.isFinite(selected.contractRate)
+              ? `<p>${escapeHtml(t("pages.analysis.contract", { rate: Math.round(selected.contractRate * 100) }))}</p>`
+              : ""
+          }
         </div>
 
         <div class="reason-block">
-          <h4>Pourquoi</h4>
+          <h4>${escapeHtml(t("pages.analysis.why"))}</h4>
           <ul class="reason-list">
             ${selected.reasons.map((reason) => `<li>${escapeHtml(reason)}</li>`).join("")}
           </ul>
         </div>
 
-        <div class="hint-card coach-advice">
-          <h4>Conseil du coach</h4>
-          <p>${escapeHtml(advice)}</p>
-        </div>
-
         <details class="candidate-details">
-          <summary>Comparer les coups simulés</summary>
+          <summary>${escapeHtml(t("pages.analysis.compare"))}</summary>
           <div class="analysis-list">
             ${analyses
               .slice(0, 7)
               .map(
                 (analysis) => `
-                <button class="candidate-row ${analysis.card.id === selected.card.id ? "active" : ""}" data-action="${candidateAction}" data-card-id="${analysis.card.id}">
+                <button type="button" class="candidate-row ${analysis.card.id === selected.card.id ? "active" : ""}" data-action="${candidateAction}" data-card-id="${escapeHtml(analysis.card.id)}">
                   <span class="candidate-rank">${escapeHtml(cardShort(analysis.card))}</span>
                   <span>
                     ${escapeHtml(analysis.headline)}
-                    <small>${Math.round((analysis.teamWinRate ?? analysis.winRate) * 100)}% camp · ${Math.round(analysis.winRate * 100)}% carte · ${formatPoints(analysis.averageTeamSwing ?? analysis.averageSwing)} pts</small>
+                    <small>${escapeHtml(rates(analysis))}</small>
                   </span>
-                  <span class="score-badge">${analysis.score}</span>
+                  <span class="score-badge">${escapeHtml(analysis.score)}</span>
                 </button>
               `
               )
@@ -278,8 +698,18 @@ function renderAnalysisPanel(analyses, selectedId, title, context) {
 }
 
 registerActions({
-  "select-learning-card": (element) => selectLearningCard(element.dataset.cardId),
-  "inspect-learning-card": (element) => selectLearningCard(element.dataset.cardId, false),
-  "reveal-best": () => revealBestLearningCard(),
-  "switch-scenario": (element) => switchScenario(Number(element.dataset.index)),
+  "learn-view": (element) => {
+    showTraining(element.dataset.view);
+    renderAndFocus(`view-${element.dataset.view}`);
+  },
+  "open-training": (element) => openTraining(element.dataset.view),
+  "drill-card": (element) => toggleDrillCard(element.dataset.cardId),
+  "drill-validate": () => validatePlayableDrill(),
+  "drill-bid": (element) => answerBiddingDrill(element.dataset.bid),
+  "drill-count": (element) => answerCountingDrill(Number(element.dataset.value)),
+  "drill-next": () => nextDrill(),
+  "lesson-card": (element) => selectLessonCard(element.dataset.cardId),
+  "lesson-inspect": (element) => inspectLessonCard(element.dataset.cardId),
+  "lesson-reveal": () => analyzeLesson(null),
+  "switch-scenario": (element) => openScenario(Number(element.dataset.index)),
 });
