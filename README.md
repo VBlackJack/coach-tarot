@@ -1,65 +1,91 @@
 # Coach Tarot
 
-Coach Tarot est une application web autonome pour apprendre le Tarot français, travailler les règles de pli et jouer des donnes complètes contre l'ordinateur.
+[Version française](README.fr.md)
 
-Jouer en ligne: https://vblackjack.github.io/coach-tarot/
+Coach Tarot is a web application to learn French Tarot: exercises, guided situations and complete deals against the computer, with a coach that explains its advice. The interface is in French.
 
-## Fonctionnalités
+Play online: https://vblackjack.github.io/coach-tarot/
 
-- Exercices guidés pour comprendre les règles de fourniture, coupe, surcoupe et défausse.
-- Parties à 3, 4 ou 5 joueurs avec enchères, chien, écart, preneur, défense et partenaire appelé.
-- Coach optionnel avec indice avant coup, analyse après coup et comparaison des cartes jouables.
-- Aide d'enchère, aide d'écart, analyse des coups et explication des cartes non jouables.
-- Score de contrat avec bouts, demi-points, poignées, Petit au bout et bilan de fin de donne.
-- Historique des plis, replay carte par carte, mémoire des cartes vues et suivi local de progression.
-- Interface de table responsive avec cartes agrandies sur le plateau, main stable en bas et panneau droit rétractable.
-- Application installable avec manifeste PWA, icône locale et cache hors ligne.
+## What you can do
 
-Tout fonctionne localement dans le navigateur: aucun compte, aucun serveur applicatif et aucune donnée envoyée.
+- Play matches at 3, 4 or 5 players, with a rotating dealer and a score sheet.
+- Replay a deal, and compare your result with the coach playing your hand on the same cards.
+- Work through nine guided situations (four of them in defence) and short strategy lessons.
+- Train without limit on three exercises: playable cards, bidding, counting a trick.
+- Set the opponents' speed and level, how much the coach helps, and the card size.
 
-## Lancer en local
+## What the coach does, and its limits
 
-Ouvrir `index.html` dans un navigateur moderne.
+- For each legal card it plays complete simulated deals to the end, using only what you are allowed to know: your hand, the tricks, the shown dog, handfuls and discarded trumps. It never reads another hand or the hidden partner.
+- It ranks the cards, gives the reason for its first choice and marks cards it cannot tell apart as equivalent.
+- At the auction it estimates how often each contract would succeed. On the discard it compares several plans.
+- These are estimates from a limited number of simulated deals, with a simplified way of playing. They can be wrong, more so early in a deal.
+- The coach does not read or send signals between partners.
+- Comparing one deal with the coach proves nothing about who plays better: luck in a single deal is large.
 
-Pour tester l'installation PWA et le cache hors ligne, servir le dossier en HTTP local:
+## Rules
+
+The reference is the official text of the French Tarot Federation.
+
+Implemented:
+
+- one round of bidding (Petite, Garde, Garde sans, Garde contre), the player on the right of the dealer speaks and leads first;
+- dog shown to everybody on Petite and Garde, discard rules, trumps shown when they have to be discarded;
+- at 5 players: called king (or queen, knight, jack) before the dog, secret partner, opening lead restriction;
+- following suit, trumping, overtrumping, the Excuse and its compensation, including in the last trick;
+- handfuls, Petit au bout, unannounced slam, Petit sec (the deal is cancelled), scoring with bouts and half points.
+
+Not implemented: the announced slam. There is also no multiplayer and no English interface.
+
+## Run locally
+
+Double-click `index.html`, or serve the folder with any static server, for example:
 
 ```bash
 python -m http.server 4173
 ```
 
-Puis ouvrir `http://127.0.0.1:4173/index.html`.
+then open http://127.0.0.1:4173/. There is nothing to install and nothing to build.
+
+## Offline
+
+When served over HTTP or HTTPS, the application can be installed and keeps working without a network. Opened from a file, it needs no network either, but cannot be installed.
+
+## Privacy
+
+Everything stays in your browser: settings, statistics and the deals in progress are saved in local storage. There is no account, no server of its own and no tracking. Clearing the site data erases your progress.
+
+## Code
+
+| Path | Content |
+|---|---|
+| `src/core/` | rules, game, match, storage, simulation engine, coach, exercises |
+| `src/ui/` | pages, table, panels, events, rendering |
+| `src/content/` | lessons and guided situations |
+| `src/locales/fr/` | every text shown to the player |
+| `styles.css`, `styles/` | styles |
+| `assets/cards/`, `icons/` | card images and application icons |
+| `tests/` | tests, plain Node |
+
+The scripts are classic scripts sharing one global scope, loaded in the order given by `index.html`. More in [docs/architecture.md](docs/architecture.md) and [docs/ux-ui-rules.md](docs/ux-ui-rules.md). History: [CHANGELOG.md](CHANGELOG.md).
 
 ## Tests
 
+With Node 24, no dependency:
+
 ```bash
-node --check app.js
-node tests/rules.test.js
-git diff --check
+npm test
+node scripts/set-version.mjs --check
 ```
 
-## UX et règles
+## Release
 
-La table garde une géométrie stable selon le nombre de joueurs:
+1. Move the `Unreleased` entries of `CHANGELOG.md` under the new version.
+2. Run `node scripts/set-version.mjs <n>`, with `<n>` higher than the current one. It updates the asset queries and the service worker cache name.
+3. Run the two test commands, then merge into `main`: GitHub Pages serves the repository root.
 
-- 4 joueurs: croix classique avec Vous au Sud, Nord en face, Est et Ouest sur les côtés.
-- 5 joueurs: Nord-Ouest et Nord-Est dans les coins hauts, Ouest et Est dans les coins bas, Vous au Sud.
+## Licence
 
-Le panneau de droite est rétractable comme la navigation de gauche. L'utilisateur choisit donc s'il garde les actions, le coach, le score, l'historique ou les réglages visibles pendant la donne.
+Apache License 2.0, see [LICENSE](LICENSE). Copyright 2026 Julien Bombled.
 
-Les cartes posées sur le plateau utilisent un rendu agrandi avec chiffres jumbo, figures lisibles pour Roi, Dame, Cavalier et Valet, et emplacements vides plus discrets pour ne pas saturer la table.
-
-Voir aussi [docs/ux-ui-rules.md](docs/ux-ui-rules.md) pour le détail de l'audit UX/UI, du scoring et des choix de layout.
-
-## Structure
-
-- `index.html`: point d'entrée de l'application.
-- `app.js`: logique de jeu, rendu d'interface et persistance locale.
-- `styles.css`: styles de l'interface.
-- `manifest.webmanifest`: manifeste PWA.
-- `service-worker.js`: cache hors ligne.
-- `tests/rules.test.js`: tests des règles principales.
-- `docs/ux-ui-rules.md`: notes de conception UX/UI, règles et scoring.
-
-## Attribution thème
-
-Le thème Magellan reprend les slots de palette ThemeForge Magellan par Julien Bombled, sous Apache 2.0: fond `#1B1F33`, accent `#8C9CFF`, surfaces `#2A3050`, texte `#F1F3FB` et accents fonctionnels. Le rendu a été adapté pour cette interface web de Tarot.
+The colour theme reuses the palette slots of ThemeForge Magellan by Julien Bombled (Apache 2.0), adapted for this interface.

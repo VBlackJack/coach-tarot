@@ -1,96 +1,47 @@
-# UX, UI et règles
+# UX and UI rules
 
-Ce document résume les choix de conception actuels pour la table de jeu, le coach et le calcul de score.
+[Version française](fr/ux-ui-rules.md)
 
-## Table de jeu
+Design choices of the table. Rules of the game and how the coach decides: see [architecture.md](architecture.md).
 
-La main du joueur reste en bas de l'écran pendant les plis. Le plateau ne doit pas se redimensionner brutalement entre les tours: les bandeaux d'action sont compacts, la chronologie du pli reste sous le tapis et les informations longues sont envoyées dans le panneau latéral.
+## One screen
 
-Les cartes posées sur le plateau sont plus grandes que les cartes de replay et de chien. Elles utilisent:
+Everything needed to play fits in the window, without scrolling the page. From top to bottom:
 
-- des chiffres jumbo pour les petites cartes et les atouts;
-- un rendu dédié pour Roi, Dame, Cavalier et Valet;
-- des coins haut/bas lisibles;
-- un ordre de pose visible sur chaque carte jouée.
+1. **Status bar**: whose turn it is, the suit led, contract and taker, called card at 5 players, deal and trick number.
+2. **Felt**: it takes the remaining height. Each seat shows its name, its badges (dealer, taker, partner once public), tricks won, announced handful and, during the auction, what was said. Each played card sits in front of its player. The winning card is marked on the seat and card, never by a box covering something. A completed trick can be collected with a click.
+3. **Action bar**: the only place for the current action. It keeps a steady height so that the hand does not jump.
+4. **Hand**: always fully visible, as a fan that overlaps more when cards are many. One row on wide screens, several rows on narrow ones. Rank and suit of a covered card stay readable.
 
-Les emplacements vides sont volontairement plus petits que les cartes jouées. Ils indiquent la place du joueur sans faire croire qu'une carte occupe déjà tout l'espace.
+On very low windows or high zoom the page may scroll: nothing is clipped.
 
-## Géométrie des joueurs
+## Side panel
 
-À 4 joueurs, la table utilise une croix classique:
+Tabs: Coach, Score, Plis (tricks), Réglages (settings). The panel can be collapsed on wide screens. Under 1000 px it opens as a bottom sheet from a tab bar.
 
-- Nord en haut;
-- Est à droite;
-- Vous au Sud;
-- Ouest à gauche.
+The coach shows only what helps now: bidding estimates, suggested called card, suggested discard, ranked cards, or the review of the card just played.
 
-À 5 joueurs, la table utilise les coins pour garder une géométrie lisible:
+## Interaction
 
-- Nord-Ouest en haut à gauche;
-- Nord-Est en haut à droite;
-- Ouest en bas à gauche;
-- Est en bas à droite;
-- Vous au Sud, centré.
+- With a mouse, one click plays. On a touch screen, the first tap raises the card and the second one, or the button, plays it.
+- With a keyboard, arrows move inside the hand and Enter plays.
+- A blocked card stays focusable, is dimmed, keeps its name and gives the rule when chosen.
+- An action that would lose a deal asks for confirmation in a modal dialog. Dealing again and starting a new match live in the settings.
+- At the end of a deal the main action is the next deal; replaying and comparing with the coach are secondary.
 
-Cette disposition évite que deux adversaires d'un même côté se superposent quand les cartes du plateau sont agrandies.
+## Rendering and accessibility
 
-## Panneau droit
+- Only the regions whose content changed are redrawn; focus, scroll position and open sections are kept.
+- At the table, one live region announces turns, cards, tricks and errors.
+- Skip link, one `<main>`, one `<h1>` per page, visible focus, contrast of at least 4.5:1, targets of at least 24 px (44 px for main actions), reduced motion respected.
+- Information is never given by colour alone: suits have symbols.
 
-Le panneau de partie est rétractable. L'utilisateur choisit s'il veut garder le panneau ouvert ou non, comme pour le menu gauche.
+## Cards
 
-Le panneau regroupe:
+A card with an image in `assets/cards/` shows it, with a solid index in the corner. A card without one keeps its drawn face.
 
-- Actions;
-- Coach;
-- Score;
-- Historique;
-- Réglages.
-
-Quand le panneau est ouvert, le résumé coach n'est pas dupliqué au-dessus du plateau. Quand il est fermé, le résumé inline peut réapparaître pour ne pas perdre l'information.
-
-Pendant les phases de chien et d'écart, le coach reste accessible. Le choix de prendre le chien ne doit pas bloquer l'accès à l'analyse.
-
-## Replay et lisibilité
-
-Le replay de pli affiche les cartes dans une ligne compacte, y compris à 5 joueurs dans le panneau droit. Les cartes de replay restent plus petites que les cartes du plateau afin de ne pas concurrencer l'action principale.
-
-Le dernier pli est aussi résumé sous la main, avec accès rapide au replay et à l'explication.
-
-## Règles de pli
-
-Les règles appliquées sont les règles usuelles du Tarot français:
-
-- fournir la couleur demandée si possible;
-- couper si la couleur demandée manque;
-- monter à l'atout si possible quand un atout supérieur est déjà posé;
-- l'Excuse reste au camp qui la joue, avec compensation de 0,5 point quand nécessaire.
-
-Cliquer une carte bloquée affiche une explication courte de la règle plutôt que de ne rien faire.
-
-## Scoring
-
-Le score de donne tient compte:
-
-- du nombre de bouts du preneur;
-- de l'objectif associé aux bouts;
-- du contrat et de son multiplicateur;
-- du Petit au bout;
-- des poignées;
-- des demi-points.
-
-Les demi-points sont attribués au camp qui réussit la donne:
-
-- si le preneur chute avec 29,5 pour un objectif de 41, le score retenu côté preneur est 29;
-- si le preneur réussit avec 41,5 pour un objectif de 41, le score retenu côté preneur est 42.
-
-Le bilan final affiche la marque du point de vue du joueur. Une victoire de son camp doit donc produire une marque positive pour lui, même si le preneur a chuté.
-
-## Vérifications
-
-Avant commit, lancer:
+## Checks
 
 ```bash
-node --check app.js
-node tests/rules.test.js
-git diff --check
+npm test
 ```
