@@ -91,10 +91,7 @@ function cardCornerLabel(card) {
 }
 
 function cardCornerSuit(card) {
-  if (card.type === "trump") {
-    return t("table.card.trumpMark");
-  }
-  return card.type === "excuse" ? "" : card.symbol;
+  return card.type === "suit" ? card.symbol : "";
 }
 
 function courtName(card) {
@@ -148,7 +145,7 @@ function renderCardInner(card) {
   )}${card.bout ? `<span class="bout-mark" aria-hidden="true">${escapeHtml(t("table.card.boutMark"))}</span>` : ""}`;
 }
 
-// options: disabled, selected, legal, best, inspected, action, title, describedBy, pressed.
+// options: disabled, idle, selected, legal, best, inspected, action, title, describedBy, pressed.
 function renderCardButton(card, options = {}) {
   const {
     disabled = false,
@@ -160,6 +157,7 @@ function renderCardButton(card, options = {}) {
     title = cardName(card),
     describedBy = "",
     pressed = null,
+    idle = false,
   } = options;
   const classes = [
     "card-button",
@@ -180,7 +178,7 @@ function renderCardButton(card, options = {}) {
     `data-legal="${legal ? "true" : "false"}"`,
     `title="${escapeHtml(title)}"`,
     `aria-label="${escapeHtml(best ? t("table.card.advised", { card: cardName(card) }) : cardName(card))}"`,
-    disabled || !legal ? 'aria-disabled="true"' : "",
+    disabled || !legal || idle ? 'aria-disabled="true"' : "",
     describedBy && !legal ? `aria-describedby="${escapeHtml(describedBy)}"` : "",
     pressed === null ? "" : `aria-pressed="${pressed ? "true" : "false"}"`,
   ]

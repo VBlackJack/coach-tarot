@@ -25,6 +25,10 @@ const NARROW_QUERY = "(max-width: 999px)";
 const COARSE_POINTER_QUERY = "(pointer: coarse)";
 const FEEDBACK_GOOD_GAP = 6;
 const FEEDBACK_FAIR_GAP = 18;
+// A click landing sooner on a bid was aimed at what stood there before the auction.
+const BID_GUARD_MS = 400;
+// Applied by the first game, over settings still left at their default value.
+const BEGINNER_SETTINGS = { opponentSpeed: "slow", coachMode: "full", cardSize: "large", sidePanel: "coach" };
 
 // What the table shows but the game does not save.
 const tableState = {
@@ -39,6 +43,7 @@ const tableState = {
   computed: {},
   hintPosition: "",
   requested: {},
+  auctionShownAt: 0,
 };
 
 function syncTableState(game) {
@@ -158,7 +163,8 @@ function flushPendingReview() {
   if (!played || game.trickNumber !== trickNumber) {
     return false;
   }
-  game.pendingUserReview = { trickNumber, played, best: analyses[0] };
+  const comparison = explainChoice(analyses[0], played, { game: before, seat: 0 });
+  game.pendingUserReview = { trickNumber, played, best: analyses[0], comparison };
   game.lastUserFeedback = { ...feedbackFromAnalysis(played, analyses[0]), trickNumber };
   saveProgress();
   return true;
@@ -166,9 +172,21 @@ function flushPendingReview() {
 
 function ensureGame(mode) {
   if (!state.games[mode]) {
-    state.games[mode] = dealMatchGame(mode);
+    state.games[mode] = dealMatchGame(mode, tableSize(mode));
   }
   return state.games[mode];
+}
+
+function hasScoreSheet(mode) {
+  return Boolean(state.matches[mode]?.deals.length);
+}
+
+// A recorded sheet keeps its table size, whatever was chosen since.
+function tableSize(mode) {
+  if (hasScoreSheet(mode)) {
+    return state.matches[mode].playerCount;
+  }
+  return state.settings.playerCount;
 }
 
 // True when leaving the deal would lose something.
@@ -176,13 +194,16 @@ function gameInProgress(game) {
   return Boolean(game && !FINISHED_PHASES.includes(game.phase) && game.bidding?.history.length > 0);
 }
 
-// Holds a destructive action until the user confirms it.
-function needsConfirmation(game, options, action, params = {}) {
-  if (options.confirmed || !gameInProgress(game)) {
+// Holds a destructive action until the user confirms it; the dialog names what would be lost.
+function needsConfirmation(game, options, action, { params = {}, losesSheet = false } = {}) {
+  if (options.confirmed || (!losesSheet && !gameInProgress(game))) {
     return false;
   }
   cancelOpponentTimer();
-  state.pendingConfirmation = { action, params };
+  const texts = losesSheet
+    ? { titleKey: "game.ui.confirmSheetTitle", detailKey: "game.ui.confirmSheetDetail" }
+    : { titleKey: "game.ui.confirmTitle", detailKey: "game.ui.confirmDetail" };
+  state.pendingConfirmation = { action, params, ...texts };
   render();
   return true;
 }
@@ -212,7 +233,11 @@ function cancelPendingAction() {
 }
 
 function startNewGameMode(mode, options = {}) {
-  if (!isGameMode(mode) || needsConfirmation(state.games[mode], options, "startNewGameMode", { mode })) {
+  if (!isGameMode(mode)) {
+    return;
+  }
+  const losesSheet = hasScoreSheet(mode) && state.matches[mode].playerCount !== state.settings.playerCount;
+  if (needsConfirmation(state.games[mode], options, "startNewGameMode", { params: { mode }, losesSheet })) {
     return;
   }
   cancelOpponentTimer();
@@ -232,7 +257,7 @@ function startNextDeal() {
     return;
   }
   cancelOpponentTimer();
-  state.games[state.mode] = dealMatchGame(state.mode);
+  state.games[state.mode] = dealMatchGame(state.mode, state.matches[state.mode]?.playerCount || game.playerCount);
   commitDeal();
   resetScrollPosition();
 }
@@ -256,7 +281,8 @@ function replayDeal() {
 }
 
 function startNewMatch(options = {}) {
-  if (!isGameMode() || needsConfirmation(getCurrentGame(), options, "startNewMatch")) {
+  const losesSheet = hasScoreSheet(state.mode);
+  if (!isGameMode() || needsConfirmation(getCurrentGame(), options, "startNewMatch", { losesSheet })) {
     return;
   }
   cancelOpponentTimer();
@@ -266,9 +292,17 @@ function startNewMatch(options = {}) {
   resetScrollPosition();
 }
 
-function placeBid(contractId) {
+// The second click of a double click, or one too close to the start of the turn, is not a bid.
+function isStrayBidClick(event) {
+  return event?.detail > 1 || Date.now() - tableState.auctionShownAt < BID_GUARD_MS;
+}
+
+function placeBid(contractId, event) {
   const game = getCurrentGame();
-  if (!game || game.phase !== "bidding" || (game.bidding.currentPlayer === 0 && state.animating)) {
+  if (!game || game.phase !== "bidding") {
+    return;
+  }
+  if (game.bidding.currentPlayer === 0 && (state.animating || isStrayBidClick(event))) {
     return;
   }
 
@@ -345,16 +379,18 @@ function setMode(mode) {
 }
 
 function startFirstGame(options = {}) {
-  if (needsConfirmation(state.games.guided, options, "startFirstGame")) {
+  if (needsConfirmation(state.games.guided, options, "startFirstGame", { losesSheet: hasScoreSheet("guided") })) {
     return;
   }
   cancelOpponentTimer();
   state.mode = "guided";
   state.settings.playerCount = 4;
-  state.settings.opponentSpeed = "slow";
-  state.settings.coachMode = "full";
-  state.settings.cardSize = "large";
-  state.settings.sidePanel = "coach";
+  const defaults = defaultSettings();
+  for (const [name, value] of Object.entries(BEGINNER_SETTINGS)) {
+    if (state.settings[name] === defaults[name]) {
+      state.settings[name] = value;
+    }
+  }
   state.settings.navCollapsed = true;
   state.stats.lastMode = "guided";
   state.message = "";
@@ -377,9 +413,10 @@ function restartCurrent(options = {}) {
     state.learning.selectedCardId = null;
     state.learning.inspectedIllegalCard = null;
     state.learning.analyses = [];
+    state.learning.answered = false;
   }
   if (isGameMode()) {
-    state.games[state.mode] = dealMatchGame(state.mode);
+    state.games[state.mode] = dealMatchGame(state.mode, tableSize(state.mode));
   }
   commitDeal();
 }
@@ -406,7 +443,9 @@ function setPlayerCount(playerCount, options = {}) {
     return;
   }
   const inGame = isGameMode();
-  if (inGame && needsConfirmation(getCurrentGame(), options, "setPlayerCount", { playerCount })) {
+  const losesSheet = inGame && hasScoreSheet(state.mode);
+  const request = { params: { playerCount }, losesSheet };
+  if (inGame && needsConfirmation(getCurrentGame(), options, "setPlayerCount", request)) {
     return;
   }
   cancelOpponentTimer();
@@ -592,7 +631,7 @@ function toggleDiscard(cardId) {
       title: t("game.discard.protectedTitle", { card: cardName(card) }),
       reason: discardProtectionReason(card),
     };
-    game.feedback = t("game.discard.protectedFeedback");
+    game.feedback = discardRefusal(card);
     render();
     return;
   }
@@ -602,6 +641,10 @@ function toggleDiscard(cardId) {
     game.selectedDiscard = game.selectedDiscard.filter((id) => id !== cardId);
   } else if (game.selectedDiscard.length < requiredDiscard) {
     game.selectedDiscard = [...game.selectedDiscard, cardId];
+  } else {
+    game.feedback = t("game.discard.full", { card: cardName(cardById(cardId)), count: requiredDiscard });
+    render();
+    return;
   }
 
   game.feedback = t("game.discard.selected", {
@@ -610,6 +653,10 @@ function toggleDiscard(cardId) {
   });
   saveProgress();
   render();
+}
+
+function discardRefusal(card) {
+  return t("game.discard.refused", { card: cardName(card), reason: discardProtectionReason(card) });
 }
 
 function confirmDiscard() {
@@ -624,7 +671,11 @@ function confirmDiscard() {
     return;
   }
   if (!isDiscardAllowed(game.players[game.taker].hand, game.selectedDiscard, requiredDiscard)) {
-    game.feedback = t("game.discard.invalid");
+    const chosen = game.players[game.taker].hand.filter((card) => game.selectedDiscard.includes(card.id));
+    const refused =
+      chosen.find((card) => card.bout || (card.type === "suit" && card.rank === "R")) ||
+      chosen.find((card) => card.type === "trump");
+    game.feedback = refused ? discardRefusal(refused) : t("game.discard.invalid");
     render();
     return;
   }
@@ -746,10 +797,14 @@ function requestHint() {
   const gameId = game.id;
   const trickNumber = game.trickNumber;
   deferCompute(() => {
-    if (tableState.thinking !== "hint" || getCurrentGame()?.id !== gameId || game.trickNumber !== trickNumber) {
+    if (tableState.thinking !== "hint") {
       return;
     }
+    // Cleared first: a table left in the meantime must not keep waiting for the advice.
     tableState.thinking = null;
+    if (getCurrentGame()?.id !== gameId || game.trickNumber !== trickNumber) {
+      return;
+    }
     game.hint = bestAnalysis(game, 0, HINT_ANALYSIS.worlds, HINT_ANALYSIS);
     tableState.hintPosition = hintPosition(game);
     game.hintSelectedId = game.hint[0]?.card.id || null;
@@ -771,6 +826,7 @@ function selectGameHint(cardId) {
 
 function switchScenario(index) {
   state.learning.scenarioIndex = index;
+  state.learning.answered = false;
   state.learning.selectedCardId = null;
   state.learning.inspectedIllegalCard = null;
   state.learning.analyses = [];

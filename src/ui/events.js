@@ -29,8 +29,8 @@ const CHANGE_HANDLERS = {
 const HAND_KEY_MOVES = {
   ArrowLeft: (index) => index - 1,
   ArrowRight: (index) => index + 1,
-  ArrowUp: (index) => index - HAND_ROW_SIZE,
-  ArrowDown: (index) => index + HAND_ROW_SIZE,
+  ArrowUp: (index, count, rowSize) => index - rowSize,
+  ArrowDown: (index, count, rowSize) => index + rowSize,
   Home: () => 0,
   End: (index, count) => count - 1,
 };
@@ -41,6 +41,10 @@ let imageFallbackBound = false;
 function handleAppClick(event) {
   const target = event.target.closest("[data-action]");
   if (!target || target.tagName === "SELECT") {
+    return;
+  }
+  // A button that cannot act yet keeps the focus; its click is ignored. Cards explain why they are refused.
+  if (target.getAttribute?.("aria-disabled") === "true" && !target.classList.contains("card-button")) {
     return;
   }
   APP_ACTIONS.get(target.dataset.action)?.(target, event);
@@ -83,7 +87,8 @@ function handleAppKeydown(event) {
   }
   const cards = Array.from(card.closest(".hand-fan").querySelectorAll(".card-button"));
   const index = cards.indexOf(card);
-  const next = cards[Math.max(0, Math.min(cards.length - 1, move(index, cards.length)))];
+  const rowSize = card.closest(".hand-fan").querySelector(".hand-row").childElementCount;
+  const next = cards[Math.max(0, Math.min(cards.length - 1, move(index, cards.length, rowSize)))];
   event.preventDefault();
   if (!next || next === card) {
     return;

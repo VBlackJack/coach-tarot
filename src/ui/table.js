@@ -43,6 +43,81 @@ function blockedReason(game) {
   return game.inspectedIllegalCard?.reason || "";
 }
 
+// ---- advice on request ----
+
+// The decision a request for advice was made about; the next one needs a new request.
+const adviceRequest = { key: "" };
+
+function decisionKey(game) {
+  return `${game.id}|${game.phase}|${game.phase === "bidding" ? game.bidding.history.length : 0}`;
+}
+
+// Without the panel beside the table, the advice is said in the action bar and "why" opens it.
+function adviceInBar() {
+  return matches(NARROW_QUERY) || state.settings.sidePanelCollapsed;
+}
+
+// A guided game shows the advice; a free game only once it has been asked for.
+function adviceWanted(game) {
+  return game.kind !== "versus" || adviceRequest.key === decisionKey(game);
+}
+
+function askAdvice() {
+  const game = getCurrentGame();
+  if (!game || !coachAllowsHint()) {
+    return;
+  }
+  adviceRequest.key = decisionKey(game);
+  if (isDiscarding(game)) {
+    applyDiscardSuggestion();
+    return;
+  }
+  // Opening a collapsed panel would move the buttons of the decision.
+  if (!adviceInBar()) {
+    openSidePanel("coach");
+    return;
+  }
+  // The sheet stays closed, so the panel does not compute the bidding advice by itself.
+  state.settings.sidePanel = "coach";
+  if (game.phase === "bidding") {
+    const key = `${game.id}|${game.bidding.history.length}`;
+    tableState.requested.advice = key;
+    deferCompute(() => {
+      tableState.computed.advice = { key, value: biddingAdvice(game, 0) };
+      delete tableState.requested.advice;
+      render();
+    });
+  }
+  render();
+}
+
+// The coach buttons of a bidding or calling decision, and its advice in one line. The buttons never come or go
+// during the decision: a button that cannot act is only marked as such.
+function adviceContent(game, content, say) {
+  if (!coachAllowsHint()) {
+    return;
+  }
+  const wanted = adviceWanted(game);
+  if (game.kind === "versus") {
+    content.coach += actionButton("ask-advice", t("table.action.askCoach"), { disabled: wanted });
+  }
+  if (!adviceInBar()) {
+    return;
+  }
+  const known = tableState.computed.advice;
+  const ready = wanted && (game.phase === "call" || known?.key === `${game.id}|${game.bidding.history.length}`);
+  if (ready && game.phase === "call") {
+    say(t("table.action.coachCall", { card: cardName(cardById(suggestedCall(game).cardId)) }));
+  } else if (ready) {
+    const estimate = known.value.estimates[known.value.recommended];
+    const params = { bid: bidFullLabel(known.value.recommended), rate: Math.round((estimate?.success || 0) * PERCENT) };
+    say(t(estimate ? "table.action.coachBid" : "table.action.coachPass", params));
+  } else if (wanted && game.kind === "versus") {
+    say(t("table.coach.thinking"));
+  }
+  content.coach += whyButton(!ready && game.kind === "versus");
+}
+
 // ---- status bar ----
 
 function statusHeadline(game) {
@@ -182,7 +257,27 @@ function renderCardRow(cards, label) {
     .join("")}</div><p class="felt-caption">${escapeHtml(label)}</p>`;
 }
 
+// One slot per card to put aside; a filled one gives its card back.
+function renderDiscardSlots(game) {
+  const required = game.dogSize || 6;
+  const cards = game.selectedDiscard.map((id) => game.players[0].hand.find((card) => card.id === id)).filter(Boolean);
+  const slots = Array.from({ length: required }, (_, index) => {
+    const card = cards[index];
+    if (!card) {
+      return `<li class="discard-slot empty"><span class="sr-only">${escapeHtml(t("table.felt.emptySlot"))}</span></li>`;
+    }
+    return `<li class="discard-slot"><button type="button" class="discard-take" data-action="toggle-discard" data-card-id="${escapeHtml(
+      card.id
+    )}" data-focus-key="slot" aria-label="${escapeHtml(t("table.felt.takeBack", { card: cardName(card) }))}">${renderMiniCard(card)}</button></li>`;
+  });
+  return `<ol class="discard-slots" aria-label="${escapeHtml(t("table.felt.discard"))}">${slots.join("")}</ol>
+    <p class="felt-caption">${escapeHtml(t("table.felt.safe", { points: pointsText(pointsOf(cards)) }))}</p>`;
+}
+
 function renderFeltCenter(game) {
+  if (isDiscarding(game)) {
+    return renderDiscardSlots(game);
+  }
   if (game.phase === "dog" || game.phase === "reveal") {
     return renderCardRow(game.revealedDog?.length ? game.revealedDog : game.dog, t("table.felt.dog"));
   }
@@ -207,7 +302,7 @@ function renderFelt(game) {
   return `
     <section class="felt players-${game.players.length}" aria-label="${escapeHtml(t("table.felt.label"))}">
       ${game.players.map((_, seat) => renderSeat(game, seat, winner)).join("")}
-      <div class="felt-center">${renderFeltCenter(game)}</div>
+      <div class="felt-center${isDiscarding(game) ? " is-discard" : ""}">${renderFeltCenter(game)}</div>
       <div class="trick">${renderTrick(game, winner)}</div>
       ${collect}
     </section>
@@ -215,6 +310,16 @@ function renderFelt(game) {
 }
 
 // ---- action bar ----
+
+function leadPrompt(game) {
+  const hand = game.players[0].hand;
+  const legal = new Set(legalCardsFor(game, 0).map((card) => card.id));
+  if (!game.calledCard || legal.size === hand.length) {
+    return t("table.action.lead");
+  }
+  const holdsCalled = hand.some((card) => card.id === game.calledCard.id);
+  return t(holdsCalled ? "table.action.leadExceptCalled" : "table.action.leadExceptSuit", { suit: game.calledCard.suitName });
+}
 
 function playedSentence(game, entry) {
   return tSeat("game.play.playedBy", entry.player, { player: playerName(game, entry.player), card: cardName(entry.card) });
@@ -226,7 +331,7 @@ function actionButton(action, label, { kind = "ghost", data = {}, disabled = fal
     .join("");
   return `<button type="button" class="${kind}-button" data-action="${escapeHtml(action)}"${attributes}${
     ariaLabel ? ` aria-label="${escapeHtml(ariaLabel)}"` : ""
-  }${disabled ? " disabled" : ""}>${escapeHtml(label)}</button>`;
+  }${disabled ? ' aria-disabled="true"' : ""}>${escapeHtml(label)}</button>`;
 }
 
 function bidButtons(game) {
@@ -255,13 +360,19 @@ function reviewMessage(game) {
   if (!feedback || feedback.trickNumber !== game.trickNumber || !coachAllowsReview()) {
     return null;
   }
-  return { tone: feedback.tone, text: t("table.action.review", { title: feedback.title, detail: feedback.detail }) };
+  // The comparison sits with the pending review, then with the trick once it is collected.
+  const reviewed =
+    game.pendingUserReview?.trickNumber === feedback.trickNumber
+      ? game.pendingUserReview
+      : game.trickReviews.find((review) => review.trickNumber === feedback.trickNumber)?.userReview;
+  const detail = reviewReason(reviewed, feedback.detail);
+  return { tone: feedback.tone, text: t("table.action.review", { title: feedback.title, detail }) };
 }
 
-// The suggested discard once it has been applied to the hand, on narrow screens only.
+// The suggested discard while it is the one selected in the hand.
 function appliedDiscard(game) {
   const known = tableState.computed.discard;
-  if (!matches(NARROW_QUERY) || !coachAllowsHint() || known?.key !== discardKey(game)) {
+  if (!coachAllowsHint() || known?.key !== discardKey(game)) {
     return null;
   }
   const same = known.value.length === game.selectedDiscard.length && known.value.every((id) => game.selectedDiscard.includes(id));
@@ -276,19 +387,22 @@ function discardContent(game, content, say) {
     say(t("table.coach.thinking"));
   } else if (reason) {
     say(reason, "danger");
-  } else if (applied) {
+  } else if (applied && adviceInBar()) {
     say(t("table.action.coachDiscard", { points: pointsText(pointsOf(applied)) }));
   } else {
-    say(t("table.action.discard", { count: required }));
+    // The feedback of the game says why a discard was refused.
+    say(game.feedback || t("table.action.discard", { count: required }));
   }
-  if (applied) {
-    content.buttons = whyButton();
-  } else if (coachAllowsHint()) {
-    content.buttons = actionButton("apply-discard-suggestion", t("table.action.suggestion"), {
-      disabled: tableState.thinking === "discard",
+  if (coachAllowsHint()) {
+    const asked = game.kind === "versus";
+    content.coach = actionButton(asked ? "ask-advice" : "apply-discard-suggestion", t(asked ? "table.action.askCoach" : "table.action.suggestion"), {
+      disabled: Boolean(applied) || tableState.thinking === "discard",
     });
+    if (adviceInBar()) {
+      content.coach += whyButton(!applied);
+    }
   }
-  content.buttons += actionButton("confirm-discard", t("table.action.confirmDiscard", { selected: game.selectedDiscard.length, required }), {
+  content.buttons = actionButton("confirm-discard", t("table.action.confirmDiscard", { selected: game.selectedDiscard.length, required }), {
     kind: "primary",
     disabled: game.selectedDiscard.length !== required,
   });
@@ -296,13 +410,15 @@ function discardContent(game, content, say) {
 
 // The one message and the buttons of the current step.
 function actionContent(game) {
-  const content = { message: "", tone: "info", buttons: "" };
+  const content = { message: "", tone: "info", buttons: "", coach: "", coachFirst: false };
   const say = (text, tone = "info") => Object.assign(content, { message: text, tone });
 
   if (game.phase === "bidding") {
     if (game.bidding.currentPlayer === 0) {
-      say(lastBidText(game));
+      const guidance = [t("game.first.feedback"), t("game.bidding.tooLow")].includes(game.feedback);
+      say(guidance ? game.feedback : lastBidText(game));
       content.buttons = bidButtons(game);
+      adviceContent(game, content, say);
     } else {
       say(lastBidText(game));
     }
@@ -312,6 +428,7 @@ function actionContent(game) {
       content.buttons = callableCards(game, 0)
         .map((cardId) => actionButton("call-card", cardName(cardById(cardId)), { data: { "card-id": cardId } }))
         .join("");
+      adviceContent(game, content, say);
     } else {
       say(t("game.ui.callWaiting"));
     }
@@ -322,8 +439,10 @@ function actionContent(game) {
     say(t("game.ui.revealDetail", { player: playerName(game, game.taker) }));
     content.buttons = actionButton("continue-reveal", t("game.ui.continueDeal"), { kind: "primary" });
   } else if (isDiscarding(game)) {
+    content.coachFirst = true;
     discardContent(game, content, say);
   } else if (game.phase === "playing") {
+    content.coachFirst = true;
     playingContent(game, content, say);
   } else if (game.phase === "ended") {
     content.buttons =
@@ -351,16 +470,28 @@ function hintLine(analysis) {
     : t("table.action.coachCard", { card });
 }
 
-function whyButton() {
-  return actionButton("open-why", t("table.action.why"));
+function whyButton(disabled = false) {
+  return actionButton("open-why", t("table.action.why"), { disabled });
+}
+
+// A finger raises a card before playing it: the button that plays it has its place from the start of the turn.
+function playSlot(game) {
+  const selected = game.players[0].hand.find((card) => card.id === tableState.selectedCardId);
+  if (!selected && !matches(COARSE_POINTER_QUERY)) {
+    return "";
+  }
+  return actionButton("play-selected", selected ? t("table.action.playCard", { card: cardName(selected) }) : t("table.action.playSelected"), {
+    kind: "primary",
+    data: selected ? { "card-id": selected.id } : {},
+    disabled: !selected,
+  });
 }
 
 function playingContent(game, content, say) {
-  const narrow = matches(NARROW_QUERY);
+  const inBar = adviceInBar();
   const review = reviewMessage(game);
   const reason = blockedReason(game);
   const handful = availableHandful(game, 0);
-  const selected = game.players[0].hand.find((card) => card.id === tableState.selectedCardId);
   const userTurn = isUserPlaying(game);
   const hint = userTurn && coachAllowsHint() ? game.hint?.[0] : null;
   let advised = false;
@@ -369,16 +500,16 @@ function playingContent(game, content, say) {
     say(t("table.action.blocked", { title: game.inspectedIllegalCard.title, reason }), "danger");
   } else if (tableState.thinking === "hint") {
     say(t("table.coach.thinking"));
-  } else if (narrow && hint) {
+  } else if (inBar && hint) {
     say(hintLine(hint));
     advised = true;
   } else if (handful) {
     say(t("table.action.handful", { level: handful.level }));
   } else if (review) {
     say(review.text, review.tone);
-    advised = narrow;
+    advised = inBar;
   } else if (userTurn) {
-    say(t(findLeadCard(game.trick) ? "table.action.play" : "table.action.lead"));
+    say(findLeadCard(game.trick) ? t("table.action.play") : leadPrompt(game));
   } else if (game.trickComplete) {
     say(t("table.action.collectHint"));
   } else {
@@ -388,27 +519,41 @@ function playingContent(game, content, say) {
   if (game.trickComplete) {
     content.buttons += actionButton("collect-trick", t("table.felt.collect"), { kind: "primary", data: { "focus-key": "collect" } });
   }
-  if (handful) {
-    content.buttons += actionButton("announce-handful", t("table.action.announce"));
+  // Once announced, the button stays in place until the card of that turn is played.
+  const announced = userTurn && game.trickNumber === 1 && (game.handfuls || []).some((item) => item.player === 0);
+  if (handful || announced) {
+    content.buttons += actionButton("announce-handful", t("table.action.announce"), { disabled: !handful });
   }
-  if (advised) {
-    content.buttons += whyButton();
-  } else if (userTurn && coachAllowsHint()) {
-    content.buttons += actionButton("hint", t("table.action.askCoach"), { disabled: tableState.thinking === "hint" });
-  }
-  if (userTurn && selected) {
-    content.buttons += actionButton("play-selected", t("table.action.playCard", { card: cardName(selected) }), {
-      kind: "primary",
-      data: { "card-id": selected.id },
+  if (userTurn && coachAllowsHint()) {
+    content.coach += actionButton("hint", t("table.action.askCoach"), {
+      disabled: Boolean(hint) || tableState.thinking === "hint",
     });
   }
+  if (inBar && ((userTurn && coachAllowsHint()) || advised)) {
+    content.coach += whyButton(!advised);
+  }
+  if (userTurn) {
+    content.buttons += playSlot(game);
+  }
+}
+
+// Two groups, so that the coach and the decision keep their places; narrow phones stack them.
+function actionGroups(content) {
+  const groups = [
+    ["action-choices", content.buttons],
+    ["action-coach", content.coach],
+  ];
+  return (content.coachFirst ? groups.reverse() : groups)
+    .filter(([, buttons]) => buttons)
+    .map(([name, buttons]) => `<div class="action-group ${name}">${buttons}</div>`)
+    .join("");
 }
 
 function renderActionBar(game) {
   const content = actionContent(game);
   return `
     <p class="action-message tone-${escapeHtml(content.tone)}" id="${ACTION_MESSAGE_ID}">${escapeHtml(content.message)}</p>
-    <div class="action-buttons">${content.buttons}</div>
+    <div class="action-buttons">${actionGroups(content)}</div>
   `;
 }
 
@@ -428,8 +573,11 @@ function handLegalIds(game) {
 }
 
 function advisedIds(game) {
+  if (!coachAllowsHint()) {
+    return new Set();
+  }
   if (isDiscarding(game)) {
-    return new Set(computedDiscard(game) || []);
+    return new Set((adviceWanted(game) && computedDiscard(game)) || []);
   }
   return new Set(isUserPlaying(game) && game.hint?.[0] ? [game.hint[0].card.id] : []);
 }
@@ -443,6 +591,7 @@ function handCardButton(game, card, legal, advised) {
   }
   return renderCardButton(card, {
     legal: isLegal,
+    idle: !discarding && !isUserPlaying(game),
     selected: discarding ? game.selectedDiscard.includes(card.id) : tableState.selectedCardId === card.id,
     pressed: discarding ? game.selectedDiscard.includes(card.id) : null,
     best: advised.has(card.id),
@@ -494,12 +643,13 @@ registerActions({
   "play-selected": (element) => playUserCard(element.dataset.cardId),
   "collect-trick": () => collectTrick(),
   "hint": () => requestHint(),
+  "ask-advice": () => askAdvice(),
   "open-why": () => openSidePanel("coach"),
   "toggle-discard": (element) => toggleDiscard(element.dataset.cardId),
   "apply-discard-suggestion": () => applyDiscardSuggestion(),
   "confirm-discard": () => confirmDiscard(),
   "take-dog": () => takeDog(),
-  "place-bid": (element) => placeBid(element.dataset.contract),
+  "place-bid": (element, event) => placeBid(element.dataset.contract, event),
   "announce-handful": () => announceHandful(0),
   "call-card": (element) => callCard(element.dataset.cardId),
   "continue-reveal": () => continueAfterReveal(),

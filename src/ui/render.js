@@ -21,7 +21,12 @@ const GAME_REGIONS = ["status", "felt", "actions", "hand", "panel"];
 // Attributes that tell two controls apart, to give the focus back after a region is replaced.
 const FOCUS_ATTRIBUTES = ["focusKey", "action", "cardId", "mode", "index", "contract", "panel", "direction"];
 
+// A second Enter on one of these would commit a choice: the focus never falls back to them.
+const COMMITTING_ACTIONS = ["place-bid", "call-card", "drill-bid"];
+const ANNOUNCE_DELAY = 50;
+
 const renderCache = new Map();
+let pageAnnouncement = "";
 
 function pageContent(mode) {
   const content =
@@ -90,6 +95,29 @@ function focusKeyOf(element) {
   return FOCUS_ATTRIBUTES.map((name) => element.dataset[name] || "").join("|");
 }
 
+function canTakeFocus(element) {
+  return (
+    !element.disabled &&
+    element.getAttribute("aria-disabled") !== "true" &&
+    !COMMITTING_ACTIONS.includes(element.dataset.action)
+  );
+}
+
+function focusMain() {
+  document.querySelector("#main-content")?.focus({ preventScroll: true });
+}
+
+// A screen change can remove or hide the focused control without replacing its region.
+function keepFocusInPage(app, hadFocus) {
+  if (!hadFocus || app.querySelector("dialog[open]")) {
+    return;
+  }
+  const active = document.activeElement;
+  if (!active || active === document.body || !active.isConnected || active.getClientRects().length === 0) {
+    focusMain();
+  }
+}
+
 // Replaces one region and keeps the focus, the scroll positions and the open sections.
 function replaceRegion(node, html) {
   const active = document.activeElement;
@@ -117,8 +145,12 @@ function replaceRegion(node, html) {
   }
   if (hadFocus) {
     const controls = Array.from(node.querySelectorAll("button, select, summary, [tabindex]"));
-    const target = controls.find((item) => focusKeyOf(item) === focusKey) || controls.find((item) => !item.disabled);
-    target?.focus({ preventScroll: true });
+    const target = controls.find((item) => focusKeyOf(item) === focusKey) || controls.find(canTakeFocus);
+    if (target) {
+      target.focus({ preventScroll: true });
+    } else {
+      focusMain();
+    }
   }
 }
 
@@ -142,11 +174,39 @@ function announcement(game) {
   return parts.join(" ");
 }
 
+// Outside a game the region says the verdicts of the page, and is left alone when there is none.
+function announcePage(app, live) {
+  const text = Array.from(app.querySelectorAll('[data-region="page"] [data-announce]'), (item) =>
+    item.textContent.replace(/\s+/g, " ").trim()
+  ).join(" ");
+  if (text === pageAnnouncement) {
+    return;
+  }
+  pageAnnouncement = text;
+  if (!text) {
+    return;
+  }
+  // The same words twice in a row are only spoken again if the region was emptied in between.
+  if (live.textContent === text) {
+    live.textContent = "";
+    window.setTimeout(() => (live.textContent = text), ANNOUNCE_DELAY);
+  } else {
+    live.textContent = text;
+  }
+}
+
 function updateLiveRegion(app) {
   const live = app.querySelector("[data-live]");
-  const game = isGameMode() ? getCurrentGame() : null;
+  if (!live) {
+    return;
+  }
+  if (!isGameMode()) {
+    announcePage(app, live);
+    return;
+  }
+  const game = getCurrentGame();
   const text = game ? announcement(game) : "";
-  if (live && live.textContent !== text) {
+  if (live.textContent !== text) {
     live.textContent = text;
   }
 }
@@ -212,6 +272,9 @@ function render() {
     return;
   }
 
+  const focused = document.activeElement;
+  const hadFocus = Boolean(focused && focused !== document.body && app.contains(focused));
+
   if (!app.querySelector("[data-shell]")) {
     app.innerHTML = composeShell(view);
     renderCache.clear();
@@ -239,6 +302,7 @@ function render() {
   applyRovingFocus(app);
   openDialog(app);
   restoreDialogFocus(app);
+  keepFocusInPage(app, hadFocus);
   updateLiveRegion(app);
 }
 
@@ -248,8 +312,8 @@ function renderPendingConfirmation() {
   }
   return `
     <dialog class="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-detail">
-      <h2 id="confirm-title">${escapeHtml(t("game.ui.confirmTitle"))}</h2>
-      <p id="confirm-detail">${escapeHtml(t("game.ui.confirmDetail"))}</p>
+      <h2 id="confirm-title">${escapeHtml(t(state.pendingConfirmation.titleKey))}</h2>
+      <p id="confirm-detail">${escapeHtml(t(state.pendingConfirmation.detailKey))}</p>
       <div class="dialog-buttons">
         <button type="button" class="ghost-button" data-action="cancel-pending">${escapeHtml(t("table.dialog.keep"))}</button>
         <button type="button" class="danger-button" data-action="confirm-pending">${escapeHtml(t("game.ui.confirm"))}</button>

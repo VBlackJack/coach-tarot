@@ -17,8 +17,10 @@
 "use strict";
 
 const assert = require("assert");
+const fs = require("fs");
+const path = require("path");
 const vm = require("vm");
-const { loadApp } = require("./helpers/load-app");
+const { loadApp, ROOT } = require("./helpers/load-app");
 
 function memoryStorage(initial = {}) {
   const data = new Map(Object.entries(initial));
@@ -237,5 +239,57 @@ assert.strictEqual(upgraded.state.stats.gamesFinished, 3);
 upgraded.state.stats.cumulativeCoachGap = 15;
 upgraded.app.saveProgress();
 assert.strictEqual(start(statsStorage).state.stats.cumulativeCoachGap, 15);
+
+// Lesson statistics: the listed answers are right, once per attempt and never after a reveal.
+const lessons = start(memoryStorage());
+const lessonRun = (code) => vm.runInContext(code, lessons.app);
+const answer = lessonRun("SCENARIOS[0].answers[0]");
+const analyses = [{ card: { id: "other" }, score: 90 }, { card: { id: answer }, score: 10 }];
+const counts = () => [lessons.state.stats.learningAttempts, lessons.state.stats.goodLearningChoices];
+lessons.app.switchScenario(0);
+lessons.app.recordLearningAttempt(analyses, answer);
+lessons.app.recordLearningAttempt(analyses, answer);
+assert.deepStrictEqual(counts(), [1, 1]);
+lessons.app.switchScenario(0);
+lessons.app.recordLearningAttempt(analyses, "other");
+assert.deepStrictEqual(counts(), [2, 1], "the best score is not enough");
+lessons.app.switchScenario(0);
+lessons.app.recordLessonReveal();
+lessons.app.recordLearningAttempt(analyses, answer);
+assert.deepStrictEqual(counts(), [2, 1]);
+
+// The offline cache is filled from the network, never from the HTTP cache.
+const worker = { handlers: {}, added: null };
+vm.runInNewContext(fs.readFileSync(path.join(ROOT, "service-worker.js"), "utf8"), {
+  self: { addEventListener: (type, handler) => (worker.handlers[type] = handler), skipWaiting: () => {} },
+  caches: { open: () => ({ then: (use) => use({ addAll: (list) => (worker.added = list) }) }) },
+  Request: class {
+    constructor(url, options) {
+      Object.assign(this, { url, cache: options.cache });
+    }
+  },
+});
+worker.handlers.install({ waitUntil: () => {} });
+assert(worker.added.length > 0 && worker.added.every((request) => request.url && request.cache === "reload"));
+
+// When the reloads are used up, the page says so.
+function bootWith(retries) {
+  const message = { hidden: true };
+  const listeners = {};
+  let reloads = 0;
+  vm.runInNewContext(fs.readFileSync(path.join(ROOT, "src/boot.js"), "utf8"), {
+    window: {
+      addEventListener: (type, handler) => (listeners[type] = handler),
+      sessionStorage: { getItem: () => String(retries), setItem: () => {}, removeItem: () => {} },
+      location: { reload: () => (reloads += 1) },
+      document: { getElementById: (id) => (id === "load-failure" ? message : null) },
+    },
+  });
+  listeners.error({ target: { tagName: "SCRIPT" } });
+  return { reloads, hidden: message.hidden };
+}
+assert.deepStrictEqual(bootWith(0), { reloads: 1, hidden: true });
+assert.deepStrictEqual(bootWith(2), { reloads: 0, hidden: false });
+assert(/<p id="load-failure"[^>]* hidden>/.test(fs.readFileSync(path.join(ROOT, "index.html"), "utf8")));
 
 console.log("storage.test.js: OK");

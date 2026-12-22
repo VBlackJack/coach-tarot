@@ -201,6 +201,35 @@
   gap: 8px;
 }
 
+/* Five exercises: three then two, never one alone. */
+.pg-training .pg-rows {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+.pg-training .pg-rows > * {
+  grid-column: span 2;
+}
+
+.pg-training .pg-rows > :nth-child(n + 4) {
+  grid-column: span 3;
+}
+
+@media (max-width: 999px) {
+  .pg-training .pg-rows > * {
+    grid-column: span 3;
+  }
+
+  .pg-training .pg-rows > :last-child {
+    grid-column: span 6;
+  }
+}
+
+@media (max-width: 700px) {
+  .pg-training .pg-rows > * {
+    grid-column: span 6;
+  }
+}
+
 .pg-row {
   display: grid;
   gap: 3px;
@@ -297,6 +326,18 @@
   outline: 3px solid var(--accent);
 }
 
+.pg-hand-list {
+  margin: 0;
+  list-style: none;
+  padding-left: 0;
+}
+
+.pg-hand-list .card-face {
+  display: block;
+  width: var(--card-w);
+  height: calc(var(--card-w) * 1.5);
+}
+
 .pg-hand-dense {
   --card-w: 58px;
   gap: 6px;
@@ -336,9 +377,9 @@
   min-width: 130px;
 }
 
-.pg-answers button:disabled.active,
-.pg-answers button:disabled.pg-success,
-.pg-answers button:disabled.pg-danger {
+.pg-answers button[aria-disabled="true"].active,
+.pg-answers button[aria-disabled="true"].pg-success,
+.pg-answers button[aria-disabled="true"].pg-danger {
   opacity: 1;
 }
 

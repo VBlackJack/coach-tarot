@@ -55,7 +55,7 @@ function choiceQuality(gap) {
 
 function renderChoiceReviewItem(review) {
   const quality = choiceQuality(review.userReview.gap);
-  const reason = review.userReview.bestReasons?.[0] || review.userReview.bestHeadline || "";
+  const reason = reviewReason(review.userReview, review.userReview.bestReasons?.[0] || review.userReview.bestHeadline);
   return `
     <div class="choice-review ${quality.className}">
       <div class="choice-review-top">
@@ -100,8 +100,8 @@ function finalLearningInsights(game) {
     items.push(
       t("table.insight.priority", {
         trick: worst.trickNumber,
-        best: cardName(worst.userReview.best),
-        played: cardName(worst.userReview.played),
+        best: cardPhrase(worst.userReview.best),
+        played: cardPhrase(worst.userReview.played),
       })
     );
   } else if (reviews.length > 0) {
@@ -116,6 +116,12 @@ function finalLearningInsights(game) {
     heavyLost,
     heavyWon,
   };
+}
+
+// Why the advised card was better: the comparison written by the coach, else its first reason.
+function reviewReason(review, fallback) {
+  const comparison = [].concat(review?.comparison || []).filter(Boolean).slice(0, 2);
+  return comparison.length ? comparison.join(" ") : fallback || "";
 }
 
 // The choices worth another look, the costliest first.
@@ -135,7 +141,7 @@ function choicesInPanel() {
 
 function renderReviewedChoice(review) {
   const { played, best, bestReasons, bestHeadline, gap } = review.userReview;
-  const reason = bestReasons?.[0] || bestHeadline || "";
+  const reason = reviewReason(review.userReview, bestReasons?.[0] || bestHeadline);
   const quality = choiceQuality(gap);
   return `
     <div class="choice-review ${quality.className}">
@@ -156,16 +162,8 @@ function renderFinalChoices(game) {
   const report = finalLearningInsights(game);
   const toReview = choicesToReview(game);
   let details = "";
-  if (toReview.length && choicesInPanel()) {
-    details = `<ul class="choice-index">${toReview
-      .map(
-        (review) =>
-          `<li>${escapeHtml(t("table.choice.trick", { trick: review.trickNumber }))} : ${escapeHtml(
-            choiceQuality(review.userReview.gap).label
-          )}</li>`
-      )
-      .join("")}</ul>`;
-  } else if (toReview.length) {
+  // With the panel on screen the choices are listed there, once.
+  if (toReview.length && !choicesInPanel()) {
     details = `<div class="choice-review-list">${toReview.map(renderReviewedChoice).join("")}</div>`;
   }
   return `

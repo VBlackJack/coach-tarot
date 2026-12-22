@@ -141,15 +141,15 @@ registerMessages("fr", "pages", {
     },
     counting: {
       title: "Combien de points vaut ce pli ?",
-      option: "{points} points",
+      option: "{points}",
       summary: "Détail",
       card: "{card} : {points}",
-      total: "Total : {points} points.",
+      total: "Total : {points}.",
     },
   },
   lesson: {
     list: "Situations",
-    goal: "Objectif",
+    goal: "Objectif :",
     contract: "Contrat : {contract}. Preneur : {taker}.",
     contractYou: "Contrat : {contract}. Vous êtes le preneur.",
     left: "Pli {trick} sur {total}, il vous reste {count} cartes.",
@@ -186,7 +186,7 @@ registerMessages("fr", "pages", {
     compare: "Comparer les cartes",
   },
   strategy: {
-    title: "Les bons réflexes",
+    title: "Stratégie",
     text: "Lisez un conseil, essayez la situation, puis revenez.",
     attack: "En attaque",
     defense: "En défense",

@@ -26,6 +26,14 @@
   }
   let failed = false;
 
+  // The message is written in the page: no script of the application can be counted on.
+  const showFailure = () => {
+    const message = window.document?.getElementById("load-failure");
+    if (message) {
+      message.hidden = false;
+    }
+  };
+
   window.addEventListener(
     "error",
     (event) => {
@@ -38,9 +46,12 @@
         if (retries < MAX_RETRIES) {
           window.sessionStorage.setItem(RETRY_KEY, String(retries + 1));
           window.location.reload();
+        } else {
+          showFailure();
         }
       } catch {
         // Without session storage the retries cannot be counted, so none is attempted.
+        showFailure();
       }
     },
     true

@@ -214,8 +214,8 @@ function renderDrillHeader(type, title) {
 function renderDrillVerdict(verdict) {
   const tone = { right: "success", wrong: "danger", defensible: "warning" }[verdict];
   return `
-    <div class="pg-verdict pg-${tone}" role="status">
-      <strong>${escapeHtml(t(`pages.drill.${verdict}`))}</strong>
+    <div class="pg-verdict pg-${tone}">
+      <strong data-announce>${escapeHtml(t(`pages.drill.${verdict}`))}</strong>
       <button type="button" class="primary-button" data-action="drill-next" data-focus-key="next">${escapeHtml(t("pages.drill.next"))}</button>
     </div>
   `;
@@ -261,7 +261,7 @@ function renderPlayableDrill() {
                 })
                 .join("")}
             </ul>`
-          : `<button type="button" class="primary-button" data-action="drill-validate" data-focus-key="answer" ${selected.length ? "" : "disabled"}>${escapeHtml(t("pages.drill.playable.validate", { count: selected.length }))}</button>`
+          : `<button type="button" class="primary-button" data-action="drill-validate" data-focus-key="answer" ${selected.length ? "" : 'aria-disabled="true"'}>${escapeHtml(t("pages.drill.playable.validate", { count: selected.length }))}</button>`
       }
     </section>
   `;
@@ -314,7 +314,7 @@ function renderBiddingCorrection(result) {
               return `
                 <tr class="${item.id === result.choice ? "pg-chosen" : ""}">
                   <th scope="row">${cell(drillBidLabel(item.id))}${marks.length ? ` <small>${cell(marks.join(", "))}</small>` : ""}</th>
-                  <td>${item.success === null ? "-" : `${cell(Math.floor(item.success * 100))} %`}</td>
+                  <td>${item.success === null ? "-" : `${cell(Math.round(item.success * 100))} %`}</td>
                   <td>${cell(Math.round(item.value))}</td>
                 </tr>
               `;
@@ -343,19 +343,19 @@ function renderBiddingDrill() {
     <section class="pg-card pg-drill">
       ${renderDrillHeader("bidding", t("pages.drill.bidding.title"))}
       <p>${escapeHtml(t("pages.drill.bidding.table", { count: question.playerCount }))} ${escapeHtml(context)}</p>
-      <div class="hand pg-hand pg-hand-dense">
-        ${question.hand.map((card) => renderPageCard(card)).join("")}
-      </div>
+      <ul class="hand pg-hand pg-hand-dense pg-hand-list" aria-label="${escapeHtml(t("pages.drill.hand"))}">
+        ${question.hand.map((card) => `<li>${renderMiniCard(card)}</li>`).join("")}
+      </ul>
       <div class="pg-answers">
         ${bids
           .map(
             (bid, position) => `
-              <button type="button" class="ghost-button ${bid === (pending || result?.choice) ? "active" : ""}" data-action="drill-bid" data-bid="${escapeHtml(bid)}" data-focus-key="${position === 0 ? "answer" : `bid-${escapeHtml(bid)}`}" ${result || pending ? "disabled" : ""}>${escapeHtml(drillBidLabel(bid))}</button>
+              <button type="button" class="ghost-button ${bid === (pending || result?.choice) ? "active" : ""}" data-action="drill-bid" data-bid="${escapeHtml(bid)}" data-focus-key="${position === 0 ? "answer" : `bid-${escapeHtml(bid)}`}" ${result || pending ? 'aria-disabled="true"' : ""}>${escapeHtml(drillBidLabel(bid))}</button>
             `
           )
           .join("")}
       </div>
-      ${pending ? `<p role="status">${escapeHtml(t("pages.drill.bidding.pending"))}</p>` : ""}
+      ${pending ? `<p data-announce>${escapeHtml(t("pages.drill.bidding.pending"))}</p>` : ""}
       ${result ? `${renderDrillVerdict(result.verdict)}${renderBiddingCorrection(result)}` : ""}
     </section>
   `;
@@ -378,7 +378,7 @@ function renderCountingDrill() {
                   ? "pg-danger"
                   : "";
             return `
-              <button type="button" class="ghost-button ${mark}" data-action="drill-count" data-value="${escapeHtml(value)}" data-focus-key="${position === 0 ? "answer" : `count-${position}`}" ${result ? "disabled" : ""}>${escapeHtml(t("pages.drill.counting.option", { points: formatPoints(value) }))}</button>
+              <button type="button" class="ghost-button ${mark}" data-action="drill-count" data-value="${escapeHtml(value)}" data-focus-key="${position === 0 ? "answer" : `count-${position}`}" ${result ? 'aria-disabled="true"' : ""}>${escapeHtml(t("pages.drill.counting.option", { points: pointsText(value) }))}</button>
             `;
           })
           .join("")}
@@ -391,11 +391,11 @@ function renderCountingDrill() {
               ${question.trick
                 .map(
                   (card) =>
-                    `<li>${escapeHtml(t("pages.drill.counting.card", { card: cardName(card), points: formatPoints(card.points) }))}</li>`
+                    `<li>${escapeHtml(t("pages.drill.counting.card", { card: cardName(card), points: pointsText(card.points) }))}</li>`
                 )
                 .join("")}
             </ul>
-            <p><strong>${escapeHtml(t("pages.drill.counting.total", { points: formatPoints(question.answer) }))}</strong></p>`
+            <p><strong>${escapeHtml(t("pages.drill.counting.total", { points: pointsText(question.answer) }))}</strong></p>`
           : ""
       }
     </section>
@@ -448,6 +448,7 @@ function completeLesson(index, cardId) {
   } else {
     learnUi.revealed = true;
     state.learning.selectedCardId = analyses[0]?.card.id || null;
+    recordLessonReveal();
     state.stats.completedLessons += 1;
     saveProgress();
   }
@@ -500,7 +501,7 @@ function lessonVerdict(scenario, analyses, selectedId) {
 
 function renderLessonResult(scenario) {
   if (learnUi.lessonPending) {
-    return `<p role="status">${escapeHtml(t("pages.lesson.pending"))}</p>`;
+    return `<p data-announce>${escapeHtml(t("pages.lesson.pending"))}</p>`;
   }
   const { analyses, selectedCardId } = state.learning;
   if (!analyses.some((analysis) => analysis.card.id === selectedCardId)) {
@@ -509,8 +510,8 @@ function renderLessonResult(scenario) {
   const verdict = lessonVerdict(scenario, analyses, selectedCardId);
   const next = state.learning.scenarioIndex + 1;
   return `
-    <div class="pg-verdict pg-${verdict.tone}" role="status">
-      <div>
+    <div class="pg-verdict pg-${verdict.tone}">
+      <div data-announce>
         <strong>${escapeHtml(verdict.text)}</strong>
         <p>${escapeHtml(scenario.why)}</p>
       </div>
@@ -564,7 +565,7 @@ function renderLessons() {
         <h4>${escapeHtml(t("pages.drill.trick"))}</h4>
         ${game.trick.length ? renderPageTrick(game.trick, game.players.length) : `<p class="pg-hint">${escapeHtml(scenario.goal)}</p>`}
         <h4>${escapeHtml(t("pages.drill.hand"))}</h4>
-        <p><strong>${escapeHtml(t("pages.lesson.goal"))}:</strong> ${escapeHtml(scenario.goal)} ${escapeHtml(t("pages.lesson.pick"))}</p>
+        <p><strong>${escapeHtml(t("pages.lesson.goal"))}</strong> ${escapeHtml(scenario.goal)} ${escapeHtml(t("pages.lesson.pick"))}</p>
         <div class="hand pg-hand">
           ${hand
             .map((card) =>
@@ -579,7 +580,7 @@ function renderLessons() {
             )
             .join("")}
         </div>
-        ${inspected ? `<div class="pg-verdict pg-danger" role="status"><div><strong>${escapeHtml(inspected.title)}</strong><p>${escapeHtml(inspected.reason)}</p></div></div>` : ""}
+        ${inspected ? `<div class="pg-verdict pg-danger"><div data-announce><strong>${escapeHtml(inspected.title)}</strong><p>${escapeHtml(inspected.reason)}</p></div></div>` : ""}
         <div class="pg-buttons">
           <button type="button" class="ghost-button" data-action="lesson-reveal">${escapeHtml(t("pages.lesson.reveal"))}</button>
           ${state.learning.selectedCardId ? `<button type="button" class="ghost-button" data-action="switch-scenario" data-index="${index}">${escapeHtml(t("pages.lesson.retry"))}</button>` : ""}

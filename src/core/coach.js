@@ -69,7 +69,7 @@ const ADVICE_MAX_MS = 1000;
 // Time limit of a program player's bid.
 const PROGRAM_BID_MAX_MS = 110;
 const ADVICE_CACHE_LIMIT = 40;
-const RATE_STEP = 5;
+const TRUMP_COUNT = 21;
 const DISCARD_MAX_MS = 110;
 const PROGRAM_DISCARD_MAX_MS = 30;
 
@@ -209,16 +209,18 @@ function explainTrickWinner(entries, winner, game) {
   const winningEntry = getWinningEntry(entries);
   const lead = findLeadCard(entries);
   const trumps = entries.filter((entry) => entry.card.type === "trump");
-  const points = formatPoints(pointsOf(entries.map((entry) => entry.card)));
+  const count = pointsOf(entries.map((entry) => entry.card));
+  const points = formatPoints(count);
 
   if (!winningEntry || !lead) {
-    return t("coach.trick.value", { points });
+    return t("coach.trick.value", { count, points });
   }
 
   const params = {
     player: playerName(game, winner),
     card: cardPhrase(winningEntry.card),
     suit: lead.suitName,
+    count,
     points,
   };
   const say = (key) => tSeat(`coach.trick.${key}`, winner, params);
@@ -247,6 +249,12 @@ function cardPhrase(card) {
   return t(card.rank === "D" ? "coach.article.feminine" : "coach.article.masculine", { card: name });
 }
 
+// The same, to begin a sentence.
+function cardSubject(card) {
+  const phrase = cardPhrase(card);
+  return phrase.charAt(0).toUpperCase() + phrase.slice(1);
+}
+
 // The camp of a seat as far as `viewer` may know it.
 function seatTeam(game, viewer, seat) {
   return publicTeam(game, viewer, seat);
@@ -267,7 +275,7 @@ function analyzeCandidate(game, playerIndex, card) {
       teamWinRate: 0,
       averageSwing: 0,
       averageTeamSwing: 0,
-      reasons: [t("coach.reason.illegal")],
+      reasons: [t("coach.reason.illegal", { Card: cardSubject(card) })],
       headline: t("coach.headline.illegal"),
     };
   }
@@ -307,7 +315,8 @@ function analyzeCandidate(game, playerIndex, card) {
   // `seat` is given for a sentence about a player, which reads differently for the user.
   const note = (sign, key, params, seat) => {
     const message = `coach.reason.${key}`;
-    reasons.push({ sign, text: seat === undefined ? t(message, params) : tSeat(message, seat, params) });
+    const named = { card: cardPhrase(card), Card: cardSubject(card), ...params };
+    reasons.push({ sign, text: seat === undefined ? t(message, named) : tSeat(message, seat, named) });
   };
   let score = 45 + (winsNow ? 25 : 0) + teamWinRate * 14;
   const averageSwing = winsNow ? swing : -swing * 0.5;
@@ -375,7 +384,10 @@ function analyzeCandidate(game, playerIndex, card) {
       note(-1, "giftRoyal", { camp });
     } else if (card.points <= LOW_POINTS) {
       score += 6;
-      note(1, "limitLoss");
+      // Said once: following low already tells that few points are given away.
+      if (!reasons.some((reason) => reason.text === t("coach.reason.lowFollow"))) {
+        note(1, "limitLoss");
+      }
     }
   }
 
@@ -517,7 +529,7 @@ function simulatedAnalyses(game, playerIndex, options) {
     (a, b) =>
       b.score - a.score || a.regret - b.regret || a.card.points - b.card.points || a.card.strength - b.card.strength
   );
-  return analyses.map((analysis, index) => explainAnalysis(analyses, analysis, index));
+  return analyses.map((analysis, index) => explainAnalysis(analyses, analysis, index, game, playerIndex));
 }
 
 const percent = (rate) => Math.round(rate * 100);
@@ -547,12 +559,13 @@ function mainEffect(analysis, other, direction) {
 }
 
 function simulationReason(analyses, analysis, index) {
+  const card = { card: cardPhrase(analysis.card), Card: cardSubject(analysis.card) };
   if (analyses.length === 1) {
-    return t("coach.simulation.only");
+    return t("coach.simulation.only", card);
   }
   const isBest = index === 0;
   const other = analyses[isBest ? 1 : 0];
-  const params = { other: cardPhrase(other.card) };
+  const params = { ...card, other: cardPhrase(other.card) };
   if (isBest && other.equivalent) {
     return t("coach.simulation.tiedBest", params);
   }
@@ -572,7 +585,163 @@ function simulationReason(analyses, analysis, index) {
   });
 }
 
-function explainAnalysis(analyses, analysis, index) {
+// One true fact of the position that helps to choose among cards the simulations do not separate, or null.
+function tacticalReason(game, seat, card) {
+  const hand = game.players[seat].hand;
+  const camp = seatTeam(game, seat, seat);
+  const leading = game.trick.length === 0;
+  if (!leading) {
+    const holder = trickWinner(game).player;
+    const holderCamp = seatTeam(game, seat, holder);
+    if (holder !== seat && isKnownCamp(camp) && isKnownCamp(holderCamp)) {
+      const key = holderCamp === camp ? "coach.tactic.allyHolds" : "coach.tactic.opponentHolds";
+      return tSeat(key, holder, { player: playerName(game, holder) });
+    }
+  }
+  const suit = leading ? card.suit : findLeadCard(game.trick)?.suit;
+  const holdsCalled = hand.some((item) => item.id === game.calledCard?.id);
+  if (suit && game.calledCard?.suit === suit && !game.partnerRevealed && !holdsCalled) {
+    return t("coach.tactic.calledSuit", { suit: game.calledCard.suitName });
+  }
+  if (leading && card.type === "suit") {
+    const length = hand.filter((item) => item.suit === card.suit).length;
+    if (length >= LONG_SUIT) {
+      return t("coach.tactic.longSuit", { suit: card.suitName, count: length });
+    }
+  }
+  if (card.type === "trump") {
+    const seen = knownCardIdsForSimulation(game, seat);
+    const outside = TRUMP_COUNT - [...seen].filter((id) => cardById(id).type === "trump").length;
+    if (outside > 0) {
+      return t("coach.tactic.trumpsLeft", { count: outside });
+    }
+  }
+  if (camp === "taker" && game.trickReviews?.length) {
+    // More bouts can only lower the target: what is missing is an upper bound.
+    const score = publicScore(game, seat);
+    const missing = score.target - score.takerPoints;
+    if (!score.partnerUnknown && missing > 0) {
+      return t("coach.tactic.pointsNeeded", { count: missing, points: formatPoints(missing) });
+    }
+  }
+  if (!leading && game.trick.length === game.players.length - 1) {
+    return t("coach.tactic.lastToPlay");
+  }
+  return null;
+}
+
+// Card points that leave with the card: the Excuse keeps its own, except in the last trick.
+function pointsAtRisk(game, card) {
+  return card.type === "excuse" && game.trickNumber !== totalTricksOf(game) ? 0 : card.points;
+}
+
+// The measured difference between the advised card and the played one.
+function measuredDifference(best, played, names) {
+  if (!Number.isFinite(best.contractRate) || !Number.isFinite(played.contractRate)) {
+    return t("coach.choice.preferred", names);
+  }
+  if (percent(best.contractRate) > percent(played.contractRate)) {
+    return t("coach.choice.contract", {
+      ...names,
+      value: percent(best.contractRate),
+      reference: percent(played.contractRate),
+    });
+  }
+  if (Math.round(best.expectedMargin) > Math.round(played.expectedMargin)) {
+    return t("coach.choice.margin", {
+      ...names,
+      value: marginPhrase(best.expectedMargin),
+      reference: marginPhrase(played.expectedMargin),
+    });
+  }
+  return t("coach.choice.overall", names);
+}
+
+// One cause of the difference, only when the cards in sight or the simulations establish it.
+function concreteCause(best, played, game, seat, names) {
+  const camp = seatTeam(game, seat, seat);
+  const leading = game.trick.length === 0;
+  const last = game.trick.length === game.players.length - 1;
+  const playedRisk = pointsAtRisk(game, played.card);
+  const bestRisk = pointsAtRisk(game, best.card);
+  const holder = leading ? null : trickWinner(game);
+  const holderCamp = holder ? seatTeam(game, seat, holder.player) : null;
+  const opponentHolds = isKnownCamp(camp) && isKnownCamp(holderCamp) && camp !== holderCamp;
+  const rates = Number.isFinite(best.teamWinRate) && Number.isFinite(played.teamWinRate);
+
+  if (last && best.teamWinNow && !played.teamWinNow) {
+    return t("coach.cause.bestTakes", names);
+  }
+  if (last && !played.teamWinNow && opponentHolds && playedRisk - bestRisk >= 1) {
+    const cut = findLeadCard(game.trick)?.type === "suit" && played.card.type === "suit" && holder.card.type === "trump";
+    return t(cut ? "coach.cause.cut" : "coach.cause.given", { ...names, count: playedRisk, points: formatPoints(playedRisk) });
+  }
+  if (last && best.teamWinNow && played.teamWinNow && bestRisk - playedRisk >= 1.5) {
+    return t("coach.cause.saved", { ...names, count: bestRisk, points: formatPoints(bestRisk) });
+  }
+  if (!last && rates && playedRisk >= 1.5 && playedRisk > bestRisk && played.teamWinRate < 0.5) {
+    const figures = { rate: percent(played.teamWinRate), count: playedRisk, points: formatPoints(playedRisk) };
+    return t(figures.rate ? "coach.cause.exposed" : "coach.cause.lost", { ...names, ...figures });
+  }
+  if (played.card.id === PETIT_ID && best.petitRate - played.petitRate >= 0.1) {
+    return t("coach.cause.petit", { ...names, value: percent(best.petitRate), reference: percent(played.petitRate) });
+  }
+  const bigTrump = played.card.type === "trump" && played.card.strength >= HIGH_TRUMP;
+  const trickPoints = pointsOf(game.trick.map((entry) => entry.card));
+  if (bigTrump && !leading && trickPoints < BIG_TRICK_POINTS / 2 &&
+      !(best.card.type === "trump" && best.card.strength >= played.card.strength)) {
+    return t("coach.cause.bigTrump", { ...names, count: trickPoints, points: formatPoints(trickPoints) });
+  }
+  if (last && best.winsNow && played.winsNow && played.card.type === "trump" && best.card.type === "trump" &&
+      best.card.strength < played.card.strength) {
+    return t("coach.cause.smallerTrump", names);
+  }
+  if (leading && played.card.type === "suit" && best.card.suit !== played.card.suit) {
+    const voids = knownVoidSuits(game);
+    const cutter = game.players.findIndex((_, other) => {
+      const otherCamp = seatTeam(game, seat, other);
+      return other !== seat && isKnownCamp(camp) && isKnownCamp(otherCamp) && otherCamp !== camp &&
+        voids.get(other)?.has(played.card.suit);
+    });
+    if (cutter >= 0) {
+      const figures = { ...names, player: playerName(game, cutter), suit: played.card.suitName };
+      return tSeat("coach.cause.voidSuit", cutter, figures);
+    }
+  }
+  if (!last && rates && best.teamWinRate - played.teamWinRate >= EFFECT_UNITS.trick) {
+    return t("coach.cause.trickRate", { ...names, value: percent(best.teamWinRate), reference: percent(played.teamWinRate) });
+  }
+  return null;
+}
+
+// One or two sentences on the card the user played, compared with the advised one only. `best` and `played` are
+// analyses from bestAnalysis; `context` is { game, seat } as they were before the card left the hand.
+function explainChoice(best, played, { game, seat = 0 }) {
+  const names = {
+    best: cardPhrase(best.card),
+    Best: cardSubject(best.card),
+    played: cardPhrase(played.card),
+    Played: cardSubject(played.card),
+  };
+  if (legalCardsFor(game, seat).length === 1) {
+    return [t("coach.choice.only", names)];
+  }
+  const same = best.card.id === played.card.id;
+  if (same) {
+    const tactic = tacticalReason(game, seat, played.card);
+    return [t("coach.choice.best", names), ...(tactic ? [tactic] : [])];
+  }
+  if (played.equivalent) {
+    return [t("coach.choice.tied", names)];
+  }
+  if (best.score - played.score <= CLOSE_GAP) {
+    return [t("coach.choice.close", names)];
+  }
+  const cause = concreteCause(best, played, game, seat, names);
+  return [measuredDifference(best, played, names), ...(cause ? [cause] : [])];
+}
+
+function explainAnalysis(analyses, analysis, index, game, seat) {
   const direction = analysis.equivalent ? 1 : -1;
   const reasons = [simulationReason(analyses, analysis, index)].concat(
     analysis.reasons
@@ -580,6 +749,13 @@ function explainAnalysis(analyses, analysis, index) {
       .slice(0, HEURISTIC_REASON_LIMIT)
       .map((reason) => reason.text)
   );
+  // Cards that are not told apart still deserve a word on the position.
+  if (analyses.length > 1 && analysis.equivalent && reasons.length === 1) {
+    const tactic = tacticalReason(game, seat, analysis.card);
+    if (tactic) {
+      reasons.push(tactic);
+    }
+  }
   const gap = analyses[0].score - analysis.score;
   const key =
     index === 0 ? "best" : analysis.equivalent ? "tied" : gap <= CLOSE_GAP ? "close" : gap <= PLAYABLE_GAP ? "weaker" : "costly";
@@ -823,7 +999,8 @@ function biddingReasons(game, hand, advice) {
   const trumps = hand.filter((card) => card.type === "trump");
   const high = trumps.filter((card) => card.strength >= HIGH_TRUMP).length;
   const quoted = advice.recommended === PASS_BID ? "petite" : advice.recommended;
-  const rate = Math.round((advice.estimates[quoted].success * 100) / RATE_STEP) * RATE_STEP;
+  // Rounded like the figure of the panel.
+  const rate = percent(advice.estimates[quoted].success);
   const reasons = [t("coach.bid.success", { contract: CONTRACTS[quoted].name, rate })];
   if (bouts) {
     reasons.push(t("coach.bid.bouts", { count: bouts, target: targetForBouts(bouts) }));

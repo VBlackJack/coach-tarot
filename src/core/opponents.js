@@ -22,6 +22,9 @@ function scheduleOpponents() {
   }
   const game = getCurrentGame();
   if (game?.phase === "bidding") {
+    if (game.bidding.currentPlayer === 0) {
+      tableState.auctionShownAt = Date.now();
+    }
     scheduleBiddingOpponents();
     return;
   }

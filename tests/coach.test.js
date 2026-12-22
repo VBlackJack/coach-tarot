@@ -285,6 +285,103 @@ const empty = app.createCoachComparison(unknownDeal);
 assert.strictEqual(empty.step(), false);
 assert.strictEqual(empty.result(), null);
 
+// ---- the played card against the advised one ----
+const deckIds = run("[...SUITS.flatMap((suit) => RANKS.map((rank) => `${suit.id}-${rank.code ?? rank.id ?? rank}`)), ...Array.from({ length: 21 }, (_, i) => `trump-${i + 1}`), EXCUSE_ID]");
+const deckNames = Array.from(deckIds, (id) => app.cardName(app.cardById(id)));
+const otherNames = (text, kept) =>
+  deckNames.filter((name) => !kept.includes(name) && new RegExp(`${name}(?![0-9])`, "i").test(text));
+assert(new Set(deckNames).size === 78);
+const causes = new Set();
+let positions = 0;
+let poorChoices = 0;
+let tactical = 0;
+let equivalentBest = 0;
+for (let deal = 0; positions < 200; deal += 1) {
+  const game = startedDeal([3, 4, 5][deal % 3]);
+  while (game.phase === "playing" && positions < 200) {
+    if (game.trickComplete) {
+      app.resolveTrick(game);
+      continue;
+    }
+    const seat = game.currentPlayer;
+    if (app.legalCardsFor(game, seat).length > 1 && (game.trickNumber + seat) % 3 === 0) {
+      const analyses = app.bestAnalysis(game, seat, 1, { worlds: 30, maxMs: 1e9, seed: positions + 1 });
+      const best = analyses[0];
+      const played = analyses[analyses.length - 1];
+      const texts = app.explainChoice(best, played, { game, seat });
+      positions += 1;
+      assert(texts.length >= 1 && texts.length <= 2 && texts.every((text) => typeof text === "string"));
+      const kept = [app.cardName(best.card), app.cardName(played.card)];
+      assert.deepStrictEqual(otherNames(texts.join(" "), kept), [], texts.join(" "));
+      assert(!/[Cc]ette carte|\{|de le /.test(texts.join(" ")), texts.join(" "));
+      // The measured difference is always about the played card.
+      assert(texts[0].toLowerCase().includes(app.cardName(played.card).toLowerCase()), texts[0]);
+      if (!played.equivalent && best.score - played.score > 6) {
+        poorChoices += 1;
+        causes.add(texts.length);
+        assert(!texts[0].includes("départagent"), texts[0]);
+      }
+      if (analyses[1].equivalent) {
+        equivalentBest += 1;
+        tactical += best.reasons.length > 1 ? 1 : 0;
+        assert(best.reasons[0].toLowerCase().includes(app.cardName(best.card).toLowerCase()), best.reasons[0]);
+      }
+    }
+    assert(app.playCard(game, seat, app.chooseOpponentCard(game, seat, { samples: 0 }).id));
+  }
+}
+assert(poorChoices > 15 && causes.has(2), `poor choices ${poorChoices}`);
+assert(tactical > equivalentBest * 0.7, `tactical reason on ${tactical} of ${equivalentBest} equivalent hints`);
+assert(!/[Cc]ette carte/.test(localeSource), "a sentence names its card");
+
+// The king given to the other camp: the case seen in the browser.
+const kingGame = position([["diamonds-R", "hearts-4"]], [[1, "diamonds-2"], [2, "diamonds-3"], [3, "trump-5"]], 6);
+kingGame.taker = 3;
+kingGame.players.forEach((player, seat) => {
+  player.team = seat === 3 ? "taker" : "defense";
+});
+kingGame.players[0].hand = ["diamonds-R", "diamonds-4"].map(app.cardById);
+const figures = (contractRate, expectedMargin) => ({ contractRate, expectedMargin, teamWinRate: 0, equivalent: false });
+const explained = app.explainChoice(
+  { card: app.cardById("diamonds-4"), score: 99, ...figures(0.62, 3) },
+  { card: app.cardById("diamonds-R"), score: 70, ...figures(0.55, -1) },
+  { game: kingGame, seat: 0 }
+);
+assert.deepStrictEqual(plain(explained), [
+  "Avec le 4 de Carreau, votre camp gagne la donne 62 fois sur 100, contre 55 avec le Roi de Carreau.",
+  "Le pli est coupé par le camp adverse : le Roi de Carreau lui donne 4,5 points.",
+]);
+
+// ---- the sentences are stored with the trick ----
+state.mode = "versus";
+const stored = startedDeal(4);
+stored.simulation = false;
+while (stored.currentPlayer !== 0 || stored.trickComplete) {
+  if (stored.trickComplete) {
+    app.resolveTrick(stored);
+    continue;
+  }
+  app.playCard(stored, stored.currentPlayer, app.chooseOpponentCard(stored, stored.currentPlayer, { samples: 0 }).id);
+}
+const advised = app.bestAnalysis(stored, 0, 1, { worlds: 20, maxMs: 1e9, seed: 3 });
+const own = advised[advised.length - 1];
+const comparison2 = app.explainChoice(advised[0], own, { game: stored, seat: 0 });
+stored.pendingUserReview = { trickNumber: stored.trickNumber, played: own, best: advised[0], comparison: comparison2 };
+app.playCard(stored, 0, own.card.id);
+while (!stored.trickComplete) {
+  app.playCard(stored, stored.currentPlayer, app.chooseOpponentCard(stored, stored.currentPlayer, { samples: 0 }).id);
+}
+app.resolveTrick(stored);
+assert.deepStrictEqual(plain(stored.trickReviews[0].userReview.comparison), plain(comparison2));
+const kept = app.sanitizeStoredUserReview(plain(stored.trickReviews[0].userReview));
+assert.deepStrictEqual(plain(kept.comparison), plain(comparison2));
+assert.strictEqual(app.sanitizeStoredUserReview({ ...plain(kept), comparison: undefined }).comparison, undefined);
+
+// ---- one figure for the success rate ----
+const rated = app.biddingAdvice(dealWithHand(strongHand), 0);
+const shownRate = Math.round(rated.estimates[rated.recommended].success * 100);
+assert(rated.reasons[0].includes(` ${shownRate} fois sur 100`), rated.reasons[0]);
+
 assert.deepStrictEqual(missing(), [], "every message key should exist");
 
 console.log("coach.test.js: OK");

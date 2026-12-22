@@ -25,7 +25,7 @@ registerMessages("fr", "content", {
       focus: "Règle de couleur",
       lesson:
         "Si vous avez la couleur demandée, vous devez la fournir. Couper avec un atout serait interdit, même si l'atout gagnait le pli. Seule l'Excuse se joue à la place.",
-      goal: "Repérez les cartes jouables, puis choisissez la moins coûteuse.",
+      goal: "Parmi les cartes jouables, choisissez la moins coûteuse.",
       why: "Le Roi est déjà posé : donnez un petit Coeur et gardez l'Excuse pour un pli où vous ne voulez rien perdre.",
     },
     cut: {
@@ -41,7 +41,7 @@ registerMessages("fr", "content", {
       focus: "Petit en danger",
       lesson:
         "Quand l'atout est demandé, vous devez monter au-dessus du plus fort atout déjà posé si vous le pouvez. La règle vous interdit ici de poser le Petit.",
-      goal: "Respectez l'obligation de monter sans sacrifier un bout.",
+      goal: "Voyez quelles cartes la règle interdit, puis montez à l'atout.",
       why: "Le 18 est posé : seul le 20 monte au-dessus. Le Petit et le 5 sont interdits.",
     },
     discard: {
@@ -124,7 +124,7 @@ registerMessages("fr", "content", {
     },
     longSuit: {
       title: "Ouvrir sa longue",
-      text: "En défense, rejouez votre couleur longue : le preneur finit par couper et s'use en atouts, tandis que vos partenaires parlent après lui.",
+      text: "En défense, rejouez votre couleur longue : le preneur finit par couper et s'use en atouts. S'il joue juste après vous, vos partenaires parlent en plus après lui.",
     },
     petit: {
       title: "Sauver et chasser le Petit",

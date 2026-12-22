@@ -131,8 +131,33 @@ app.startNextDeal();
 assert.strictEqual(state.games.versus.dealer, app.nextPlayer(original.dealer, 4), "rotation ignores the replay");
 assert.strictEqual(app.currentMatch().dealNumber, 3);
 
+// A recorded sheet keeps its table size, whatever was chosen on the home page.
+playOut(app, (takeContract(app, state.games.versus, 0, "gardeSans"), state.games.versus));
+const recorded = app.currentMatch().deals.length;
+assert(recorded > 0);
+state.settings.playerCount = 5;
+app.startNextDeal();
+assert.strictEqual(state.games.versus.players.length, 4);
+assert.strictEqual(app.currentMatch().deals.length, recorded);
+
+// Replacing a recorded sheet asks first, even between two deals.
+playOut(app, (takeContract(app, state.games.versus, 0, "gardeSans"), state.games.versus));
+for (const action of [
+  () => app.startNewGameMode("versus"),
+  () => app.startNewMatch(),
+  () => app.setPlayerCount(3),
+]) {
+  action();
+  assert.strictEqual(state.pendingConfirmation?.detailKey, "game.ui.confirmSheetDetail");
+  app.cancelPendingAction();
+  assert.strictEqual(app.currentMatch().playerCount, 4);
+  assert(app.currentMatch().deals.length > 0);
+}
+assert.strictEqual(app.t("game.ui.confirmSheetDetail"), "La feuille de score de cette partie sera effacée.");
+
 // Another table size starts another sheet.
 app.setPlayerCount(5);
+app.confirmPendingAction();
 assert.strictEqual(app.currentMatch().playerCount, 5);
 assert.strictEqual(app.currentMatch().deals.length, 0);
 assert.strictEqual(state.games.versus.players.length, 5);
@@ -153,5 +178,30 @@ playOut(app, testDeal);
 assert.strictEqual(testDeal.phase, "ended");
 assert.strictEqual(state.stats.gamesFinished, counted, "the test deal is not a statistic");
 assert.strictEqual(app.currentMatch().deals.length, 0);
+
+// A bid is ignored when the click was not aimed at the auction.
+let clock = 1000000;
+vm.runInContext("Date", app).now = () => clock;
+app.setPlayerCount(4);
+const auction = state.games.versus;
+assert.strictEqual(auction.bidding.currentPlayer, 0);
+app.placeBid("gardeSans");
+clock += 399;
+app.placeBid("gardeSans");
+assert.strictEqual(auction.bidding.history.length, 0, "too soon after the auction appeared");
+clock += 1;
+app.placeBid("gardeSans", { detail: 2 });
+assert.strictEqual(auction.bidding.history.length, 0, "second click of a double click");
+app.placeBid("gardeSans", { detail: 1 });
+assert.strictEqual(auction.bidding.history.length, 1);
+
+// The first game leaves the settings chosen on the home page.
+Object.assign(state.settings, { opponentSpeed: "fast", coachMode: "review", cardSize: "normal", sidePanel: "actions" });
+app.startFirstGame({ confirmed: true });
+assert.strictEqual(state.settings.opponentSpeed, "fast");
+assert.strictEqual(state.settings.coachMode, "review");
+assert.strictEqual(state.settings.cardSize, "large");
+assert.strictEqual(state.settings.sidePanel, "coach");
+assert.strictEqual(state.games.guided.feedback, app.t("game.first.feedback"));
 
 console.log("match.test.js: OK");

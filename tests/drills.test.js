@@ -167,6 +167,13 @@ assert.strictEqual(verdict("gardeContre"), "wrong");
 fakeAdvice.estimates.petite.value = 60;
 assert.strictEqual(verdict("petite"), "defensible");
 
+// The Excuse stays with its camp: it is never part of a trick to count
+const countingRandom = app.createRandom(7);
+for (let index = 0; index < QUESTIONS; index += 1) {
+  const drill = app.generateCountingDrill(countingRandom);
+  assert(drill.trick.every((card) => card.type !== "excuse"), `counting ${index}: no Excuse`);
+}
+
 // Statistics of the exercises
 const record = () => run("({ ...state.stats.drills.counting })");
 for (const result of ["right", "right", "defensible", "wrong", "right"]) {

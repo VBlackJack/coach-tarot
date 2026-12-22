@@ -26,6 +26,7 @@ const state = {
     inspectedIllegalCard: null,
     analyses: [],
     attempts: [],
+    answered: false,
   },
   games: {
     guided: SAVED_GAMES.games.guided,

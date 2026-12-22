@@ -50,10 +50,10 @@ registerMessages("fr", "game", {
   panel: { actions: "Actions", coach: "Coach", score: "Score", history: "Historique", settings: "Réglages" },
   mode: {
     home: "Accueil",
-    learn: "Apprentissage",
-    guided: "Partie guidée",
-    versus: "Contre ordinateur",
-    strategy: "Stratégies",
+    learn: "S'entraîner",
+    guided: "Avec le coach",
+    versus: "Partie libre",
+    strategy: "Stratégie",
   },
   contract: {
     petite: "Petite",
@@ -153,7 +153,8 @@ registerMessages("fr", "game", {
     protectedTitle: "Carte protégée : {card}",
     protectedHigh: "Un roi ou un bout ne va jamais à l'écart.",
     protectedTrump: "Un atout ne va à l'écart que s'il n'y a pas assez d'autres cartes.",
-    protectedFeedback: "Carte protégée pour l'écart.",
+    refused: "{card} ne peut pas aller à l'écart. {reason}",
+    full: "{card} n'est pas ajoutée : l'écart compte déjà {count} cartes. Retirez-en une d'abord.",
     selected: "{selected} / {required} cartes sélectionnées pour l'écart.",
     count: "L'écart doit contenir exactement {count} cartes.",
     invalid: "Écart refusé : ni roi ni bout, et des atouts seulement s'il n'y a pas assez d'autres cartes.",
@@ -199,22 +200,22 @@ registerMessages("fr", "game", {
     },
     finishedWon: {
       you: {
-        one: "Donne terminée. Vous réussissez {contract} de {points} point.",
-        other: "Donne terminée. Vous réussissez {contract} de {points} points.",
+        one: "Donne terminée. Vous réussissez votre {contract} de {points} point.",
+        other: "Donne terminée. Vous réussissez votre {contract} de {points} points.",
       },
       other: {
-        one: "Donne terminée. {player} réussit {contract} de {points} point.",
-        other: "Donne terminée. {player} réussit {contract} de {points} points.",
+        one: "Donne terminée. {player} réussit sa {contract} de {points} point.",
+        other: "Donne terminée. {player} réussit sa {contract} de {points} points.",
       },
     },
     finishedLost: {
       you: {
-        one: "Donne terminée. Vous chutez {contract} de {points} point.",
-        other: "Donne terminée. Vous chutez {contract} de {points} points.",
+        one: "Donne terminée. Vous chutez votre {contract} de {points} point.",
+        other: "Donne terminée. Vous chutez votre {contract} de {points} points.",
       },
       other: {
-        one: "Donne terminée. {player} chute {contract} de {points} point.",
-        other: "Donne terminée. {player} chute {contract} de {points} points.",
+        one: "Donne terminée. {player} chute sa {contract} de {points} point.",
+        other: "Donne terminée. {player} chute sa {contract} de {points} points.",
       },
     },
     trickPending: "Le pli est complet, les cartes vont être ramassées.",
@@ -246,6 +247,8 @@ registerMessages("fr", "game", {
     passedOutDetail: "Tous les joueurs ont passé.",
     confirmTitle: "Abandonner la donne en cours ?",
     confirmDetail: "La donne en cours sera perdue.",
+    confirmSheetTitle: "Effacer la feuille de score ?",
+    confirmSheetDetail: "La feuille de score de cette partie sera effacée.",
     confirm: "Abandonner",
   },
 });

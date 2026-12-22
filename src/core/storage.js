@@ -349,7 +349,16 @@ function sanitizeStoredUserReview(review) {
       ? review.bestReasons.filter((reason) => typeof reason === "string").slice(0, 5)
       : [],
     gap: Math.max(0, Math.min(100, finiteNumber(review?.gap, 0))),
+    ...sanitizeStoredComparison(review?.comparison),
   };
+}
+
+// Absent from older saves: the interface then shows the reasons.
+function sanitizeStoredComparison(comparison) {
+  const sentences = (Array.isArray(comparison) ? comparison : [comparison])
+    .filter((sentence) => typeof sentence === "string" && sentence)
+    .slice(0, 2);
+  return sentences.length ? { comparison: sentences } : {};
 }
 
 function sanitizeStoredPendingUserReview(review) {
@@ -362,6 +371,7 @@ function sanitizeStoredPendingUserReview(review) {
     trickNumber: nonNegativeInteger(review?.trickNumber, 1),
     played,
     best,
+    ...sanitizeStoredComparison(review?.comparison),
   };
 }
 
@@ -822,18 +832,23 @@ function saveProgress() {
   }
 }
 
+// Only the first answer of an attempt counts, and none once the answer has been shown.
 function recordLearningAttempt(analyses, selectedCardId) {
-  const selected = analyses.find((analysis) => analysis.card.id === selectedCardId);
-  const best = analyses[0];
-  if (!selected || !best) {
+  const scenario = SCENARIOS[state.learning.scenarioIndex];
+  if (state.learning.answered || !scenario || !analyses.some((analysis) => analysis.card.id === selectedCardId)) {
     return;
   }
 
+  state.learning.answered = true;
   state.stats.learningAttempts += 1;
-  if (best.score - selected.score <= 6) {
+  if (scenario.answers.includes(selectedCardId)) {
     state.stats.goodLearningChoices += 1;
   }
   saveProgress();
+}
+
+function recordLessonReveal() {
+  state.learning.answered = true;
 }
 
 // A defensible answer counts as an attempt and leaves the streak as it is.

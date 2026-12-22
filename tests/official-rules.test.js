@@ -329,6 +329,12 @@ const keptExcuse = endGame({
 playTrick(keptExcuse, [[0, "trump-21"], [1, "excuse"], [2, "hearts-R"], [3, "hearts-6"]]);
 assert.strictEqual(keptExcuse.slam, "taker");
 assert.strictEqual(keptExcuse.finalScore.defensePoints, 4, "the defence keeps its Excuse for 4 points");
+const keptTrick = keptExcuse.trickReviews[0];
+assert.strictEqual(
+  keptTrick.trickPoints,
+  app.pointsOf(keptTrick.cards.filter((entry) => entry.card.type !== "excuse").map((entry) => entry.card)),
+  "a kept Excuse is not in the points of the trick"
+);
 
 const defenseSlam = endGame({
   hands: [["hearts-2"], ["hearts-R"], ["hearts-3"], ["hearts-4"]],
@@ -502,5 +508,48 @@ for (const playerCount of [3, 4, 5]) {
   assert.strictEqual(match.totals.reduce((sum, total) => sum + total, 0), 0);
 }
 assert.deepStrictEqual(Array.from(run("MISSING_MESSAGES")), []);
+
+// --- a refused discard says which card and which rule
+const refusing = deal(4, { hands: { 0: ["spades-R"] } });
+takeContract(refusing, 0, "petite");
+run("state").mode = "versus";
+run("state").games.versus = refusing;
+app.takeDog();
+app.toggleDiscard("spades-R");
+assert(refusing.feedback.includes("Roi de Pique"), refusing.feedback);
+assert(refusing.feedback.includes(app.discardProtectionReason(card("spades-R"))), refusing.feedback);
+const spare = refusing.players[0].hand.filter((entry) => entry.type === "suit" && entry.rank !== "R");
+spare.slice(0, 6).forEach((entry) => app.toggleDiscard(entry.id));
+app.toggleDiscard(spare[6].id);
+assert(refusing.feedback.includes("compte déjà 6 cartes"), refusing.feedback);
+refusing.selectedDiscard[0] = "spades-R";
+app.confirmDiscard();
+assert(refusing.feedback.includes("Roi de Pique"), refusing.feedback);
+
+// --- half points are singular below 2
+assert.strictEqual(app.t("coach.trick.value", { count: 1.5, points: "1,5" }), "Pli de 1,5 point.");
+assert.strictEqual(app.t("coach.trick.value", { count: 2, points: "2" }), "Pli de 2 points.");
+assert(app.tSeat("coach.trick.plain", 0, { count: 0.5, points: "0,5" }).endsWith("vaut 0,5 point."));
+const small = [["clubs-2", 0], ["clubs-3", 1], ["clubs-4", 2]].map(([id, player]) => ({ player, card: card(id) }));
+assert(app.explainTrickWinner(small, 2, refusing).endsWith("vaut 1,5 point."));
+
+// --- the end of a deal names whose contract it is
+const sentence = { player: "Nord", contract: "Garde", count: 5, points: "5" };
+assert(app.tSeat("game.play.finishedWon", 2, sentence).includes("Nord réussit sa Garde de 5 points"));
+assert(app.tSeat("game.play.finishedLost", 2, sentence).includes("Nord chute sa Garde de 5 points"));
+assert(app.tSeat("game.play.finishedWon", 0, sentence).includes("Vous réussissez votre Garde de 5 points"));
+
+// --- leaving the table while the coach thinks does not leave it thinking
+const hinted = deal(4);
+takeContract(hinted, 0, "gardeSans");
+run("state").games.versus = hinted;
+run("state").settings.coachMode = "full";
+run("var heldCompute; deferCompute = (compute) => (heldCompute = compute);");
+app.render();
+app.requestHint();
+assert.strictEqual(run("tableState.thinking"), "hint");
+run("state").mode = "home";
+run("heldCompute()");
+assert.strictEqual(run("tableState.thinking"), null);
 
 console.log("official-rules.test.js: OK");

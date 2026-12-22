@@ -52,6 +52,7 @@ assert.strictEqual(app.cardArtUrl(app.cardById("hearts-4")), null, "number cards
 assert(app.renderCardButton(app.cardById("trump-5")).includes('class="trump-disc">5<'));
 
 // ---- every phase of full deals ----
+reseed(1001);
 const seen = new Set();
 
 // Renders the current game under every tab and checks what holds in any phase.
@@ -82,8 +83,24 @@ function deal(playerCount) {
   state.mode = "versus";
   state.settings.playerCount = playerCount;
   state.settings.coachMode = "full";
-  state.games.versus = app.dealMatchGame("versus", playerCount);
+  // A petit sec cancels a deal: draw again.
+  do {
+    state.games.versus = app.dealMatchGame("versus", playerCount);
+  } while (state.games.versus.phase !== "bidding");
   return state.games.versus;
+}
+
+// Time-limited simulations consume random draws: each block restarts the sequence from its own seed.
+function reseed(seed) {
+  run(`Math.random = (() => {
+    let value = ${seed};
+    return () => {
+      value = (value + 0x6d2b79f5) | 0;
+      let mixed = Math.imul(value ^ (value >>> 15), 1 | value);
+      mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+      return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
+    };
+  })()`);
 }
 
 function bid(game, taker, contractId = "garde") {
@@ -138,6 +155,7 @@ function playToEnd(game, label) {
 for (const playerCount of [3, 4, 5]) {
   for (const taker of [0, 1]) {
     const label = `${playerCount}p taker ${taker}`;
+    reseed(2000 + playerCount);
     let game = deal(playerCount);
     while (game.phase !== "bidding") {
       game = deal(playerCount);
@@ -184,6 +202,7 @@ for (const phase of ["bidding", "call", "dog", "reveal", "discard", "playing", "
 }
 
 // ---- comparison with the program ----
+reseed(1002);
 const compared = deal(4);
 bid(compared, 0);
 app.takeDog();
@@ -201,6 +220,7 @@ assert(html().includes("Sur cette donne, le coach a joué votre main 12 fois"));
 app.window.setTimeout = () => 0;
 
 // ---- narrow layout ----
+reseed(1003);
 app.window.matchMedia = (query) => ({ matches: query === run("NARROW_QUERY") });
 const narrow = deal(4);
 bid(narrow, 0);
@@ -232,7 +252,128 @@ narrow.finalScore = compared.finalScore;
 app.render();
 assert(!html().includes('data-action="replay-deal"') && !html().includes('data-action="start-comparison"'));
 
+// ---- free game: advice on request only ----
+reseed(1004);
+const free = deal(4);
+while (free.bidding.currentPlayer !== 0) {
+  app.applyBid(free, "pass");
+}
+// The request is open while its button can act.
+const asked = () => /data-action="ask-advice"(?![^>]*aria-disabled)/.test(html());
+state.settings.sidePanel = "coach";
+state.settings.sidePanelCollapsed = false;
+app.render();
+assert(asked() && !html().includes('class="estimate-list"'), "a free game does not impose the bidding advice");
+app.askAdvice();
+assert(!asked() && html().includes('class="estimate-list"'), "the advice comes on request");
+app.applyBid(free, "garde");
+while (free.phase === "bidding") {
+  app.applyBid(free, "pass");
+}
+app.takeDog();
+assert(asked() && !html().includes("card-strip"), "the discard advice needs a new request");
+assert.strictEqual(count(html(), /class="discard-slot empty"/g), free.dogSize);
+app.toggleDiscard(app.discardableCards(free.players[0].hand, free.dogSize)[0].id);
+assert.strictEqual(count(html(), /class="discard-take"/g), 1, "a chosen card appears on the felt");
+assert(html().includes(app.escapeHtml("à l'abri")) && html().includes('aria-label="Reprendre '));
+app.askAdvice();
+assert(html().includes("card-strip"));
+assert.strictEqual(count(html(), /class="discard-take"/g), free.dogSize);
+
+// Cards are announced as unavailable out of turn, without being greyed.
+const waiting = deal(4);
+app.render();
+if (waiting.bidding.currentPlayer !== 0) {
+  assert(/class="card-button [^"]*"[^>]*aria-disabled="true"/.test(html()) && !/card-button [^"]* illegal/.test(html()));
+}
+
+// The first lead of five players names the closed suit.
+let five = deal(5);
+for (let attempt = 0; attempt < 200; attempt += 1) {
+  five = deal(5);
+  bid(five, 0);
+  if (five.phase === "call") {
+    app.callCard(app.callableCards(five, 0)[0]);
+  }
+  if (five.phase === "dog") {
+    app.takeDog();
+    app.applyDiscardSuggestion();
+    app.confirmDiscard();
+  }
+  if (five.phase === "playing" && five.currentPlayer === 0 && app.legalCardsFor(five, 0).length < five.players[0].hand.length) {
+    break;
+  }
+}
+app.render();
+assert(html().includes(`Entamez la couleur de votre choix, sauf ${five.calledCard.suitName}`), "the restriction is said");
+
+// The comparison written by the coach replaces the first reason.
+assert.strictEqual(app.reviewReason({ comparison: ["A.", "B."] }, "C."), "A. B.");
+assert.strictEqual(app.reviewReason({ comparison: "A." }, "C."), "A.");
+assert.strictEqual(app.reviewReason({}, "C."), "C.");
+
+// ---- the action bar does not move during a decision ----
+reseed(1010);
+const barButtons = () =>
+  Array.from(
+    (html().split('class="action-buttons">')[1] || "").split('data-region="hand"')[0].matchAll(/data-action="([^"]+)"/g),
+    (m) => m[1]
+  );
+function assertStableAdvice(ask, label) {
+  app.render();
+  const before = barButtons();
+  assert(before.length > 0, `${label}: buttons`);
+  ask();
+  assert.deepStrictEqual(barButtons(), before, `${label}: same buttons, same order`);
+}
+
+for (const [layout, queries] of [
+  ["wide", []],
+  ["narrow", [run("NARROW_QUERY")]],
+  ["touch", [run("NARROW_QUERY"), run("COARSE_POINTER_QUERY")]],
+]) {
+  app.window.matchMedia = (query) => ({ matches: queries.includes(query) });
+  const five = deal(5);
+  while (five.bidding.currentPlayer !== 0) {
+    app.applyBid(five, "pass");
+  }
+  assertStableAdvice(() => app.askAdvice(), `${layout} bidding`);
+  app.applyBid(five, "garde");
+  while (five.phase === "bidding") {
+    app.applyBid(five, "pass");
+  }
+  assertStableAdvice(() => app.askAdvice(), `${layout} call`);
+  app.callCard(app.callableCards(five, 0)[0]);
+
+  const discard = deal(4);
+  bid(discard, 0);
+  app.takeDog();
+  assertStableAdvice(() => app.askAdvice(), `${layout} discard`);
+  app.confirmDiscard();
+  while (discard.currentPlayer !== 0 || discard.trickComplete) {
+    if (discard.trickComplete) {
+      app.collectTrick();
+    } else {
+      app.playCard(discard, discard.currentPlayer, app.legalCardsFor(discard, discard.currentPlayer)[0].id);
+    }
+  }
+  assertStableAdvice(() => app.requestHint(), `${layout} playing`);
+  if (layout === "touch") {
+    assertStableAdvice(() => app.activateCard(app.legalCardsFor(discard, 0)[0].id, { detail: 1 }), "raising a card");
+    assert(tableState.selectedCardId, "the card is raised");
+  }
+}
+delete app.window.matchMedia;
+
+// The priority of the end of deal names the cards with their article.
+const priority = app.finalLearningInsights({
+  players: [{}, {}, {}, {}],
+  trickReviews: [{ trickNumber: 4, winner: 1, cards: [], userReview: { gap: 40, played: app.cardById("hearts-D"), best: app.cardById("excuse") } }],
+});
+assert(priority.items.some((item) => item.includes("où l'Excuse valait mieux que la Dame de Coeur")), "cards take their article");
+
 // ---- confirmation ----
+reseed(1005);
 const running = deal(4);
 app.applyBid(running, "pass");
 app.restartCurrent();

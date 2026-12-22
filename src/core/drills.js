@@ -165,7 +165,8 @@ function generateCountingDrill(random, playerCount = DRILL_SEAT_COUNT) {
   const trick = [];
   while (trick.length < playerCount) {
     const wanted = random() < COUNTING_POINT_CARD_RATE;
-    trick.push(...draw(1, (card) => card.points > 0.5 === wanted));
+    // The Excuse stays with its camp, so it is never part of the count.
+    trick.push(...draw(1, (card) => card.type !== "excuse" && card.points > 0.5 === wanted));
   }
   const answer = pointsOf(trick);
   const wrong = randomOrder(

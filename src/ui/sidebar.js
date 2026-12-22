@@ -162,7 +162,7 @@ function renderRankedCards(game) {
 function renderComparisonOfCards(review) {
   const gap = review.bestScore - review.playedScore;
   const same = review.played.id === review.best.id;
-  const reason = (same ? review.playedReasons : review.bestReasons)?.[0] || "";
+  const reason = reviewReason(review, (same ? review.playedReasons : review.bestReasons)?.[0]);
   return `
     <p class="verdict">${escapeHtml(choiceQuality(gap).label)}</p>
     <dl class="compare-pair">
@@ -183,6 +183,7 @@ function latestCardReview(game) {
       best: pending.best.card,
       bestScore: pending.best.score,
       bestReasons: pending.best.reasons,
+      comparison: pending.comparison,
     };
   }
   return (game.trickReviews || []).find((review) => review.userReview)?.userReview || null;
@@ -219,6 +220,13 @@ function renderEndCoach(game) {
 function renderCoachTab(game) {
   if (coachMode() === "none") {
     return renderPanelSection(t("table.tab.coach"), renderParagraph(t("table.coach.off")));
+  }
+  const decides =
+    (game.phase === "bidding" && game.bidding.currentPlayer === 0) ||
+    (game.phase === "call" && game.taker === 0) ||
+    isDiscarding(game);
+  if (decides && coachAllowsHint() && !adviceWanted(game)) {
+    return renderPanelSection(t("table.tab.coach"), renderParagraph(t("table.coach.onRequest")));
   }
   if (game.phase === "bidding") {
     return coachAllowsHint()
