@@ -28,6 +28,8 @@ const FRENCH_README = "README.fr.md";
 // English only by rule: release history is not translated.
 const ENGLISH_ONLY = "CHANGELOG.md";
 const LINK = /!?\[[^\]]*\]\(([^)\s]+)\)/g;
+// Images sized with HTML.
+const IMAGE_TAG = /<img\b[^>]*\ssrc="([^"]+)"/g;
 const EXTERNAL_LINK = /^[a-z][a-z0-9+.-]*:/i;
 
 function listMarkdown(relative) {
@@ -51,7 +53,8 @@ function relativeLinks(file) {
     .readFileSync(path.join(ROOT, file), "utf8")
     .replace(/```[\s\S]*?```/g, "")
     .replace(/`[^`\n]*`/g, "");
-  return Array.from(text.matchAll(LINK), (match) => match[1])
+  return [...text.matchAll(LINK), ...text.matchAll(IMAGE_TAG)]
+    .map((match) => match[1])
     .filter((target) => !EXTERNAL_LINK.test(target) && !target.startsWith("#"))
     .map((target) => path.posix.join(path.posix.dirname(file), target.replace(/#.*$/, "")));
 }

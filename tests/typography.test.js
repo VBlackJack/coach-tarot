@@ -37,6 +37,10 @@ const FORBIDDEN = [
   { name: "ligature", remedy: "two letters", codes: [0x0152, 0x0153, 0x00c6, 0x00e6] },
 ];
 
+// French words written without the accent of their capital, checked in French files only.
+const FRENCH_FILE = /(\.fr\.md|^docs\/fr\/.*\.md|^src\/locales\/fr\/.*\.js)$/;
+const MISSING_ACCENT = /(?<!\p{L})(A l'|A la |A vous|Etat|Ecart|Echap)/gu;
+
 const rules = new Map(FORBIDDEN.flatMap((rule) => rule.codes.map((code) => [String.fromCodePoint(code), rule])));
 
 function listFiles(relative = "") {
@@ -70,5 +74,16 @@ const problems = files.flatMap((file) =>
 );
 
 assert.deepStrictEqual(problems, [], `forbidden characters:\n${problems.join("\n")}`);
+
+assert("A vous, Etat, Ecartez".match(MISSING_ACCENT).length === 3 && !"DATA la table".match(MISSING_ACCENT), "accent check");
+const frenchFiles = files.filter((file) => FRENCH_FILE.test(file));
+assert(frenchFiles.includes("README.fr.md") && frenchFiles.some((file) => file.startsWith("docs/fr/")), "French files should be found");
+const unaccented = frenchFiles.flatMap((file) =>
+  fs
+    .readFileSync(path.join(ROOT, file), "utf8")
+    .split("\n")
+    .flatMap((line, index) => Array.from(line.matchAll(MISSING_ACCENT), ([word]) => `${file}:${index + 1} "${word.trim()}"`))
+);
+assert.deepStrictEqual(unaccented, [], `missing accent on a capital:\n${unaccented.join("\n")}`);
 
 console.log("typography.test.js: OK");

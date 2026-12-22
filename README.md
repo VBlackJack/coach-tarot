@@ -6,9 +6,11 @@ Coach Tarot is a web application to learn French Tarot: exercises, guided situat
 
 Play online: https://vblackjack.github.io/coach-tarot/
 
+<img src="docs/images/table-desktop.webp" alt="The table on a computer during a trick: the cards played in the middle, the hand at the bottom and the coach panel ranking the playable trumps" width="640"> <img src="docs/images/table-phone.webp" alt="The same moment on a phone: the trick, the coach advice on one line and the hand on two rows" width="180">
+
 ## What you can do
 
-- Play matches at 3, 4 or 5 players, with a rotating dealer and a score sheet.
+- Play matches at 3, 4 or 5 players, with a rotating dealer and a score sheet, in "Avec le coach" mode (advice at every step) or "Partie libre" (advice on request).
 - Replay a deal, and compare your result with the coach playing your hand on the same cards.
 - Work through nine guided situations (four of them in defence) and short strategy lessons.
 - Train without limit on three exercises: playable cards, bidding, counting a trick.
