@@ -236,6 +236,22 @@ assert.deepStrictEqual(keys(), [
 app.restartCurrent();
 assert.deepStrictEqual(keys(), ["La donne en cours sera perdue.", "Abandonner la donne", "Continuer la donne"]);
 
+// A tap is judged when it was made, however late it is handled.
+const tap = (madeAfter, handledAfter, stamp) => {
+  app.setPlayerCount(4, { confirmed: true });
+  const game = state.games.versus;
+  const shown = clock;
+  clock = shown + handledAfter;
+  app.placeBid("gardeSans", { detail: 1, timeStamp: stamp ?? shown + madeAfter });
+  return game.bidding.history.length;
+};
+assert.strictEqual(tap(150, 850), 0, "made too soon, handled late");
+assert.strictEqual(tap(600, 1300), 1);
+assert.strictEqual(tap(-50, 850), 0, "made before the auction appeared");
+// A time stamp from another origin never locks the button.
+assert.strictEqual(tap(0, 850, 1.7e12), 1);
+assert.strictEqual(tap(0, 850, 3), 1);
+
 // The first game leaves the settings chosen on the home page.
 Object.assign(state.settings, { opponentSpeed: "fast", coachMode: "review", cardSize: "normal", sidePanel: "actions" });
 app.startFirstGame({ confirmed: true });

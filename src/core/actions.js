@@ -29,6 +29,8 @@ const FEEDBACK_FAIR_GAP = 18;
 const DECISION_GUARD_MS = 400;
 // The same for the later clicks of a series, which the browser keeps counting while they are close.
 const REPEATED_CLICK_GUARD_MS = 900;
+// A click waiting longer than this to be handled is not trusted: its time stamp has another origin.
+const MAX_INPUT_DELAY_MS = 5000;
 // Applied by the first game, over settings still left at their default value.
 const BEGINNER_SETTINGS = { opponentSpeed: "slow", coachMode: "full", cardSize: "large", sidePanel: "coach" };
 
@@ -326,10 +328,18 @@ function clockNow() {
   return window.performance ? window.performance.now() : Date.now();
 }
 
+// When the click was made, not when it is handled: a long computation can hold it back.
+// A time stamp that cannot come from this clock is ignored, so that no button stays locked.
+function clickTime(event) {
+  const now = clockNow();
+  const stamp = event?.timeStamp;
+  return stamp > 0 && stamp <= now && now - stamp <= MAX_INPUT_DELAY_MS ? stamp : now;
+}
+
 // A click too close to the start of the turn was not aimed at what it lands on.
 function isStrayClick(event) {
   const guard = event?.detail > 1 ? REPEATED_CLICK_GUARD_MS : DECISION_GUARD_MS;
-  return clockNow() - tableState.decisionShownAt < guard;
+  return clickTime(event) - tableState.decisionShownAt < guard;
 }
 
 function placeBid(contractId, event) {

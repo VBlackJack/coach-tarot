@@ -275,12 +275,25 @@ function openDialog(app) {
   });
 }
 
+// A held key repeats: on a card it would play the next one as soon as the turn comes back.
+function isRepeatedCardPress(event) {
+  return Boolean(event.repeat && (event.key === "Enter" || event.key === " ") && event.target.closest?.(".card-button"));
+}
+
+function handleKeydown(event) {
+  if (isRepeatedCardPress(event)) {
+    event.preventDefault();
+    return;
+  }
+  handleAppKeydown(event);
+}
+
 function render() {
   const app = document.querySelector("#app");
   const view = composeView();
   app.onclick = handleAppClick;
   app.onchange = handleAppChange;
-  app.onkeydown = handleAppKeydown;
+  app.onkeydown = handleKeydown;
   bindDogTestSequence();
   bindViewportChanges();
   bindImageFallback(app);

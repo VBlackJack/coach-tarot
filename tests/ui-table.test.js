@@ -394,4 +394,22 @@ app.confirmPendingAction();
 assert.notStrictEqual(state.games.versus.id, running.id, "confirming deals again");
 assert(tableState.gameId === state.games.versus.id);
 
+// A held Enter or Space on a card is stopped before it can play it; the first press and held arrows pass.
+app.render();
+const press = (key, repeat, onCard = true) => {
+  let prevented = false;
+  app.document.querySelector("#app").onkeydown({
+    key,
+    repeat,
+    target: { closest: (selector) => (onCard && selector === ".card-button" ? {} : null) },
+    preventDefault: () => (prevented = true),
+  });
+  return prevented;
+};
+assert.strictEqual(press("Enter", true), true);
+assert.strictEqual(press(" ", true), true);
+assert.strictEqual(press("Enter", false), false);
+assert.strictEqual(press("ArrowRight", true), false);
+assert.strictEqual(press("Enter", true, false), false, "other buttons are left alone");
+
 console.log("ui-table.test.js: OK");
