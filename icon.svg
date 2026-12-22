@@ -10,7 +10,7 @@
       <stop stop-color="#a6b2ff"/>
       <stop offset="1" stop-color="#2ab9c8"/>
     </linearGradient>
-    <filter id="shadow" x="56" y="48" width="400" height="420" color-interpolation-filters="sRGB">
+    <filter id="shadow" filterUnits="userSpaceOnUse" x="56" y="48" width="400" height="420" color-interpolation-filters="sRGB">
       <feDropShadow dx="0" dy="18" stdDeviation="18" flood-color="#030712" flood-opacity=".45"/>
     </filter>
   </defs>
@@ -24,8 +24,7 @@
     <rect x="228" y="126" width="184" height="278" rx="30" fill="#242a47" stroke="#db9155" stroke-width="12" transform="rotate(12 320 265)"/>
     <rect x="148" y="78" width="216" height="342" rx="34" fill="#f8f3e4" stroke="url(#cardEdge)" stroke-width="14"/>
 
-    <path d="M206 156c23-27 66-27 90 0 18 21 16 53-6 72l-34 30-34-30c-22-19-24-51-6-72z" fill="#e47fac"/>
-    <circle cx="256" cy="235" r="22" fill="#1b1f33" opacity=".12"/>
+    <path d="M242 252c-38-28-62-52-62-80 0-20 15-34 33-34 13 0 23 7 29 18 6-11 16-18 29-18 18 0 33 14 33 34 0 28-24 52-62 80z" fill="#b93440"/>
     <text x="256" y="342" text-anchor="middle" font-family="Inter, Arial, sans-serif" font-size="92" font-weight="900" fill="#1b1f33">21</text>
     <path d="M194 372h124" stroke="#db9155" stroke-width="12" stroke-linecap="round"/>
   </g>
