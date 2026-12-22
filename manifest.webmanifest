@@ -1,7 +1,9 @@
 {
   "name": "Coach Tarot",
   "short_name": "Coach Tarot",
-  "description": "Apprendre le Tarot francais et jouer contre l'ordinateur avec un coach.",
+  "description": "Apprendre le Tarot français et jouer contre l'ordinateur avec un coach.",
+  "lang": "fr",
+  "categories": ["education", "games"],
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
@@ -13,7 +15,25 @@
       "src": "./icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }
